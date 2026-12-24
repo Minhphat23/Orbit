@@ -8,16 +8,6 @@ interface AuthGuardProps {
   children: ReactNode;
 }
 
-function hasOAuthParams(): boolean {
-  if (typeof window === "undefined") return false;
-  const search = new URLSearchParams(window.location.search);
-  return (
-    search.has("code") ||
-    window.location.hash.includes("access_token=") ||
-    window.location.hash.includes("refresh_token=")
-  );
-}
-
 export default function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
   const [checking, setChecking] = useState(true);
@@ -25,43 +15,9 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
   useEffect(() => {
     let active = true;
-    const pendingOAuth = hasOAuthParams();
 
-    const checkSession = async () => {
-      // Wait for PKCE code exchange before deciding whether user is logged in
-      const search = new URLSearchParams(window.location.search);
-      const code = search.get("code");
-      if (code) {
-        await supabase.auth.exchangeCodeForSession(code).catch(() => {});
-        search.delete("code");
-        const cleanQuery = search.toString();
-        const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}`;
-        window.history.replaceState({}, "", cleanUrl);
-      }
-
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (!active) return;
-
-      if (!session) {
-        // Give implicit hash token a brief moment if present
-        if (pendingOAuth && window.location.hash.includes("access_token=")) {
-          return;
-        }
-        setAuthenticated(false);
-        setChecking(false);
-        router.replace("/login");
-        return;
-      }
-
-      setAuthenticated(true);
-      setChecking(false);
-    };
-
-    void checkSession();
-
+    // Rely on Supabase's INITIAL_SESSION event, which fires ONLY AFTER
+    // detectSessionInUrl finishes parsing OAuth #access_token or ?code=.
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
@@ -70,7 +26,10 @@ export default function AuthGuard({ children }: AuthGuardProps) {
       if (session) {
         setAuthenticated(true);
         setChecking(false);
-      } else if (event === "SIGNED_OUT") {
+        return;
+      }
+
+      if (event === "INITIAL_SESSION" || event === "SIGNED_OUT") {
         setAuthenticated(false);
         setChecking(false);
         router.replace("/login");
