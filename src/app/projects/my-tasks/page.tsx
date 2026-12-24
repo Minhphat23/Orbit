@@ -5,6 +5,7 @@ import Link from "next/link";
 import { CountdownBadge } from "@/components/CountdownBadge";
 import { PriorityBadge } from "@/components/StatusBadge";
 import { useTheme } from "@/components/ThemeProvider";
+import { fireConfetti } from "@/lib/confetti";
 import { playSuccess } from "@/lib/sounds";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { awardUserXp, getUserLevelBadge } from "@/lib/v3";
@@ -162,6 +163,7 @@ export default function MyTasksPage() {
 
     if (prevStatus !== "done" && nextStatus === "done") {
       playSuccess();
+      fireConfetti();
       if (userId) {
         await awardUserXp(userId, 15);
       }

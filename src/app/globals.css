@@ -232,3 +232,123 @@ body {
     display: none !important;
   }
 }
+
+/* =========================================================
+   Desktop-only Visual Effects (zero overhead on mobile/touch)
+   ========================================================= */
+.desktop-fx-layer {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) and (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  .desktop-fx-layer {
+    display: block;
+  }
+
+  .fx-orb {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(72px);
+    opacity: 0.42;
+    will-change: transform;
+  }
+
+  .fx-orb-1 {
+    top: -8%;
+    left: -4%;
+    width: 420px;
+    height: 420px;
+    background: radial-gradient(circle, rgba(56, 189, 248, 0.75), transparent 70%);
+    animation: fxFloatA 18s ease-in-out infinite alternate;
+  }
+
+  .fx-orb-2 {
+    top: 12%;
+    right: -6%;
+    width: 460px;
+    height: 460px;
+    background: radial-gradient(circle, rgba(168, 85, 247, 0.65), transparent 70%);
+    animation: fxFloatB 22s ease-in-out infinite alternate;
+  }
+
+  .fx-orb-3 {
+    bottom: -10%;
+    left: 32%;
+    width: 400px;
+    height: 400px;
+    background: radial-gradient(circle, rgba(244, 114, 182, 0.55), transparent 70%);
+    animation: fxFloatC 20s ease-in-out infinite alternate;
+  }
+
+  [data-theme="midnight-dark"] .fx-orb {
+    opacity: 0.32;
+  }
+
+  [data-theme="minimal-light"] .fx-orb {
+    opacity: 0.14;
+  }
+
+  .fx-cursor-glow {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 440px;
+    height: 440px;
+    border-radius: 9999px;
+    opacity: 0;
+    background: radial-gradient(
+      circle,
+      rgba(99, 102, 241, 0.16) 0%,
+      rgba(168, 85, 247, 0.08) 40%,
+      transparent 72%
+    );
+    transition: opacity 0.35s ease;
+    will-change: transform;
+  }
+
+  [data-theme="midnight-dark"] .fx-cursor-glow {
+    background: radial-gradient(
+      circle,
+      rgba(129, 140, 248, 0.22) 0%,
+      rgba(56, 189, 248, 0.1) 42%,
+      transparent 72%
+    );
+  }
+
+  /* Subtle Liquid Glass card hover elevation on PC */
+  .glass-surface,
+  article.rounded-2xl,
+  article.rounded-lg {
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.25s ease,
+      border-color 0.25s ease;
+  }
+
+  article.rounded-2xl:hover,
+  article.rounded-lg:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 16px 38px rgba(79, 70, 229, 0.12),
+      inset 0 1.5px 0 rgba(255, 255, 255, 0.95);
+  }
+
+  [data-theme="midnight-dark"] article.rounded-2xl:hover,
+  [data-theme="midnight-dark"] article.rounded-lg:hover {
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55),
+      0 0 0 1px rgba(129, 140, 248, 0.35);
+  }
+
+  @keyframes fxFloatA {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(60px, 45px, 0) scale(1.12); }
+  }
+
+  @keyframes fxFloatB {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(-55px, 50px, 0) scale(1.08); }
+  }
+
+  @keyframes fxFloatC {
+    0% { transform: translate3d(0, 0, 0) scale(1); }
+    100% { transform: translate3d(45px, -40px, 0) scale(1.1); }
+  }
+}

@@ -29,6 +29,7 @@ import { TaskSubtasks } from "@/components/TaskSubtasks";
 import { useTheme } from "@/components/ThemeProvider";
 import { useProjectRealtime } from "@/hooks/useProjectRealtime";
 import { logProjectActivity } from "@/lib/activity";
+import { fireConfetti } from "@/lib/confetti";
 import { downloadProjectIcs } from "@/lib/ics";
 import { getDisplayName, getProfilesMap } from "@/lib/profile";
 import { deleteProject, leaveProject } from "@/lib/projects";
@@ -168,6 +169,7 @@ function ProjectDetailContent() {
 
     if (nextStatus === "done" && targetTask?.status !== "done") {
       playSuccess();
+      fireConfetti();
       void awardUserXp(userId, 15).then(() => refreshProfile());
     } else {
       playClick();
