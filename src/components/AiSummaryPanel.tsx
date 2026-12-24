@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { postAiJson } from "@/lib/aiClient";
 import { Task } from "@/types/database";
 
 export interface AiSummaryPanelProps {
@@ -25,28 +26,16 @@ export const AiSummaryPanel: React.FC<AiSummaryPanelProps> = ({
     setError(null);
 
     try {
-      const res = await fetch("/api/ai/summary", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectName,
-          deadline,
-          tasks: tasks.map(({ title, status, priority, due_date }) => ({
-            title,
-            status,
-            priority,
-            due_date,
-          })),
-        }),
+      const data = await postAiJson<{ summary?: string }>("/api/ai/summary", {
+        projectName,
+        deadline,
+        tasks: tasks.map(({ title, status, priority, due_date }) => ({
+          title,
+          status,
+          priority,
+          due_date,
+        })),
       });
-
-      const data = (await res.json()) as { summary?: string; error?: string };
-
-      if (!res.ok) {
-        throw new Error(
-          data.error || "Không thể tạo báo cáo tiến độ bằng AI."
-        );
-      }
 
       setSummary(data.summary?.trim() || "Không có nội dung báo cáo.");
     } catch (err) {

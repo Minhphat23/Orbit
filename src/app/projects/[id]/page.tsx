@@ -32,6 +32,7 @@ import { logProjectActivity } from "@/lib/activity";
 import { downloadProjectIcs } from "@/lib/ics";
 import { getDisplayName, getProfilesMap } from "@/lib/profile";
 import { deleteProject, leaveProject } from "@/lib/projects";
+import { playAlert, playClick, playSuccess } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import { awardUserXp } from "@/lib/v3";
 import {
@@ -65,16 +66,13 @@ function ProjectDetailContent() {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<
-    | "kanban"
-    | "calendar"
-    | "contribution"
-    | "notes"
-    | "peer"
-    | "ai-tools"
-    | "logistics"
-    | "kudos"
-  >("kanban");
+  const [activeGroup, setActiveGroup] = useState<
+    "work" | "ai" | "team" | "docs"
+  >("work");
+  const [workView, setWorkView] = useState<"kanban" | "calendar">("kanban");
+  const [teamView, setTeamView] = useState<
+    "contribution" | "logistics" | "kudos" | "peer"
+  >("contribution");
   const [demoMode, setDemoMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterAssignee, setFilterAssignee] = useState("all");
@@ -169,7 +167,10 @@ function ProjectDetailContent() {
     );
 
     if (nextStatus === "done" && targetTask?.status !== "done") {
+      playSuccess();
       void awardUserXp(userId, 15).then(() => refreshProfile());
+    } else {
+      playClick();
     }
 
     const statusLabel =
@@ -203,6 +204,12 @@ function ProjectDetailContent() {
         task.id === taskId ? { ...task, is_sos: nextSos } : task
       )
     );
+
+    if (nextSos) {
+      playAlert();
+    } else {
+      playClick();
+    }
 
     void logProjectActivity(
       projectId,
@@ -606,124 +613,130 @@ function ProjectDetailContent() {
           <div className="mb-4 flex flex-wrap gap-2">
             {(
               [
-                { id: "kanban", label: "📋 Kanban" },
-                { id: "calendar", label: "📅 Lịch Deadline" },
-                { id: "contribution", label: "📊 Đóng góp & Báo cáo" },
-                { id: "notes", label: "📚 Ghi chú & Tài liệu" },
-                { id: "ai-tools", label: "🛠️ Công cụ AI" },
-                { id: "logistics", label: "🗓️ Lịch rảnh & Quỹ" },
-                { id: "kudos", label: "💛 Kudos & Góp ý" },
-                { id: "peer", label: "⭐ Đánh giá cuối kỳ" },
+                { id: "work", label: "📋 Công việc" },
+                { id: "ai", label: "🤖 AI Studio" },
+                { id: "team", label: "👥 Nhóm" },
+                { id: "docs", label: "📚 Tài liệu" },
               ] as const
-            ).map((tab) => (
+            ).map((group) => (
               <button
-                key={tab.id}
+                key={group.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`rounded-xl px-3.5 py-2 text-sm font-semibold transition ${
-                  activeTab === tab.id
+                onClick={() => {
+                  playClick();
+                  setActiveGroup(group.id);
+                }}
+                className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                  activeGroup === group.id
                     ? "bg-indigo-600 text-white shadow-sm"
                     : "glass-surface text-gray-700 hover:bg-white/80"
                 }`}
               >
-                {tab.label}
+                {group.label}
               </button>
             ))}
           </div>
 
-          {(activeTab === "kanban" || activeTab === "calendar") && (
-            <div className="glass-surface mb-4 flex flex-wrap items-center gap-2 rounded-2xl p-3">
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="🔍 Tìm công việc..."
-                className="min-w-[180px] flex-1 rounded-xl border border-gray-200 bg-white/90 px-3 py-1.5 text-sm outline-none focus:border-indigo-500"
-              />
-              <select
-                aria-label="Lọc theo người phụ trách"
-                value={filterAssignee}
-                onChange={(e) => setFilterAssignee(e.target.value)}
-                className="rounded-xl border border-gray-200 bg-white/90 px-3 py-1.5 text-xs font-medium text-gray-700"
-              >
-                <option value="all">Tất cả thành viên</option>
-                <option value="unassigned">Chưa phân công</option>
-                {members.map((m) => (
-                  <option key={m.user_id} value={m.user_id}>
-                    {getDisplayName(profilesMap[m.user_id], m.user_email)}
-                  </option>
+          {activeGroup === "work" && (
+            <>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: "kanban", label: "Bảng Kanban" },
+                    { id: "calendar", label: "📅 Lịch Deadline" },
+                  ] as const
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      setWorkView(sub.id);
+                    }}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      workView === sub.id
+                        ? "bg-slate-900 text-white"
+                        : "bg-white/75 text-slate-700 hover:bg-white"
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
                 ))}
-              </select>
-              <select
-                aria-label="Lọc theo độ ưu tiên"
-                value={filterPriority}
-                onChange={(e) =>
-                  setFilterPriority(e.target.value as "all" | TaskPriority)
-                }
-                className="rounded-xl border border-gray-200 bg-white/90 px-3 py-1.5 text-xs font-medium text-gray-700"
-              >
-                <option value="all">Mọi độ ưu tiên</option>
-                <option value="high">Ưu tiên Cao</option>
-                <option value="medium">Ưu tiên Trung bình</option>
-                <option value="low">Ưu tiên Thấp</option>
-              </select>
-              {(searchQuery || filterAssignee !== "all" || filterPriority !== "all") && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setFilterAssignee("all");
-                    setFilterPriority("all");
-                  }}
-                  className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50"
+              </div>
+
+              <div className="glass-surface mb-4 flex flex-wrap items-center gap-2 rounded-2xl p-3">
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="🔍 Tìm công việc..."
+                  className="min-w-[180px] flex-1 rounded-xl border border-gray-200 bg-white/90 px-3 py-1.5 text-sm outline-none focus:border-indigo-500"
+                />
+                <select
+                  aria-label="Lọc theo người phụ trách"
+                  value={filterAssignee}
+                  onChange={(e) => setFilterAssignee(e.target.value)}
+                  className="rounded-xl border border-gray-200 bg-white/90 px-3 py-1.5 text-xs font-medium text-gray-700"
                 >
-                  Xóa lọc
-                </button>
+                  <option value="all">Tất cả thành viên</option>
+                  <option value="unassigned">Chưa phân công</option>
+                  {members.map((m) => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {getDisplayName(profilesMap[m.user_id], m.user_email)}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Lọc theo độ ưu tiên"
+                  value={filterPriority}
+                  onChange={(e) =>
+                    setFilterPriority(e.target.value as "all" | TaskPriority)
+                  }
+                  className="rounded-xl border border-gray-200 bg-white/90 px-3 py-1.5 text-xs font-medium text-gray-700"
+                >
+                  <option value="all">Mọi độ ưu tiên</option>
+                  <option value="high">Ưu tiên Cao</option>
+                  <option value="medium">Ưu tiên Trung bình</option>
+                  <option value="low">Ưu tiên Thấp</option>
+                </select>
+                {(searchQuery || filterAssignee !== "all" || filterPriority !== "all") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setFilterAssignee("all");
+                      setFilterPriority("all");
+                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50"
+                  >
+                    Xóa lọc
+                  </button>
+                )}
+              </div>
+
+              {workView === "kanban" ? (
+                <TaskBoard
+                  tasks={filteredTasks}
+                  members={members}
+                  profilesMap={profilesMap}
+                  currentUserId={userId}
+                  canManage={canManage}
+                  onStatusChange={handleStatusChange}
+                  onToggleSos={handleToggleSos}
+                  onSelectTask={openEditModal}
+                />
+              ) : (
+                <DeadlineCalendar
+                  tasks={filteredTasks}
+                  members={members}
+                  profilesMap={profilesMap}
+                  onSelectTask={openEditModal}
+                />
               )}
-            </div>
+            </>
           )}
 
-          {activeTab === "kanban" && (
-            <TaskBoard
-              tasks={filteredTasks}
-              members={members}
-              profilesMap={profilesMap}
-              currentUserId={userId}
-              canManage={canManage}
-              onStatusChange={handleStatusChange}
-              onToggleSos={handleToggleSos}
-              onSelectTask={openEditModal}
-            />
-          )}
-
-          {activeTab === "calendar" && (
-            <DeadlineCalendar
-              tasks={filteredTasks}
-              members={members}
-              profilesMap={profilesMap}
-              onSelectTask={openEditModal}
-            />
-          )}
-
-          {activeTab === "contribution" && (
-            <ContributionPanel
-              project={project}
-              members={members}
-              tasks={tasks}
-              profilesMap={profilesMap}
-            />
-          )}
-
-          {activeTab === "notes" && (
-            <ProjectNotesResources
-              project={project}
-              userId={userId}
-              canManage={canManage}
-              onProjectUpdated={fetchProjectData}
-            />
-          )}
-
-          {activeTab === "ai-tools" && (
+          {activeGroup === "ai" && (
             <AiToolsPanel
               project={project}
               tasks={tasks}
@@ -733,38 +746,87 @@ function ProjectDetailContent() {
             />
           )}
 
-          {activeTab === "logistics" && (
-            <div className="space-y-6">
-              <AvailabilityGrid
-                projectId={project.id}
-                userId={userId}
-                members={members}
-                profilesMap={profilesMap}
-              />
-              <ExpenseSplitter
-                projectId={project.id}
-                userId={userId}
-                members={members}
-                profilesMap={profilesMap}
-              />
-            </div>
+          {activeGroup === "team" && (
+            <>
+              <div className="mb-4 flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: "contribution", label: "📊 Đóng góp & Báo cáo" },
+                    { id: "logistics", label: "🗓️ Lịch rảnh & Quỹ" },
+                    { id: "kudos", label: "💛 Kudos & Góp ý" },
+                    { id: "peer", label: "⭐ Đánh giá cuối kỳ" },
+                  ] as const
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      setTeamView(sub.id);
+                    }}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      teamView === sub.id
+                        ? "bg-slate-900 text-white"
+                        : "bg-white/75 text-slate-700 hover:bg-white"
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
+              {teamView === "contribution" && (
+                <ContributionPanel
+                  project={project}
+                  members={members}
+                  tasks={tasks}
+                  profilesMap={profilesMap}
+                />
+              )}
+
+              {teamView === "logistics" && (
+                <div className="space-y-6">
+                  <AvailabilityGrid
+                    projectId={project.id}
+                    userId={userId}
+                    members={members}
+                    profilesMap={profilesMap}
+                  />
+                  <ExpenseSplitter
+                    projectId={project.id}
+                    userId={userId}
+                    members={members}
+                    profilesMap={profilesMap}
+                  />
+                </div>
+              )}
+
+              {teamView === "kudos" && (
+                <KudosFeedbackPanel
+                  projectId={project.id}
+                  userId={userId}
+                  members={members}
+                  profilesMap={profilesMap}
+                />
+              )}
+
+              {teamView === "peer" && (
+                <PeerReviewPanel
+                  projectId={project.id}
+                  members={members}
+                  currentUserId={userId}
+                  profilesMap={profilesMap}
+                />
+              )}
+            </>
           )}
 
-          {activeTab === "kudos" && (
-            <KudosFeedbackPanel
-              projectId={project.id}
+          {activeGroup === "docs" && (
+            <ProjectNotesResources
+              project={project}
               userId={userId}
-              members={members}
-              profilesMap={profilesMap}
-            />
-          )}
-
-          {activeTab === "peer" && (
-            <PeerReviewPanel
-              projectId={project.id}
-              members={members}
-              currentUserId={userId}
-              profilesMap={profilesMap}
+              canManage={canManage}
+              onProjectUpdated={fetchProjectData}
             />
           )}
         </>
@@ -777,6 +839,7 @@ function ProjectDetailContent() {
           profilesMap={profilesMap}
           memberWorkload={memberWorkload}
           allTasks={tasks}
+          currentUserId={userId}
           canManage={canManage}
           task={selectedTask}
           onClose={closeModal}

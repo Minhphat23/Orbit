@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { postAiJson } from "@/lib/aiClient";
 
 export interface TaskAiReviewProps {
   taskTitle: string;
@@ -28,24 +29,11 @@ export const TaskAiReview: React.FC<TaskAiReviewProps> = ({
     setError(null);
 
     try {
-      const res = await fetch("/api/ai/review", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskTitle,
-          taskDescription,
-          submissionText: trimmed,
-        }),
+      const data = await postAiJson<{ review?: string }>("/api/ai/review", {
+        taskTitle,
+        taskDescription,
+        submissionText: trimmed,
       });
-
-      const data = (await res.json()) as {
-        review?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(data.error || "Không thể chấm thử bài nộp.");
-      }
 
       setReview(data.review ?? "");
     } catch (err) {

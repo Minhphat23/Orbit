@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useTheme } from "@/components/ThemeProvider";
+import { postAiJson } from "@/lib/aiClient";
 import {
   DEFAULT_PREFS,
   MASCOT_PRESETS,
   MASCOT_TONES,
   getDisplayName,
 } from "@/lib/profile";
+import { playBell, playClick } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import { awardUserXp } from "@/lib/v3";
 import {
@@ -48,8 +50,56 @@ function formatTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function getChatStorageKey(userId: string): string {
+  return `kabanio-chat-${userId}`;
+}
+
+function readStoredChat(userId: string): ChatMessage[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(getChatStorageKey(userId));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ChatMessage =>
+        typeof item === "object" &&
+        item !== null &&
+        ((item as { role?: unknown }).role === "user" ||
+          (item as { role?: unknown }).role === "model") &&
+        typeof (item as { text?: unknown }).text === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredChat(userId: string, messages: ChatMessage[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (messages.length === 0) {
+      window.localStorage.removeItem(getChatStorageKey(userId));
+    } else {
+      window.localStorage.setItem(
+        getChatStorageKey(userId),
+        JSON.stringify(messages)
+      );
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 export function MascotWidget() {
-  const { userId, prefs, profile, userEmail, refreshProfile } = useTheme();
+  const { userId } = useTheme();
+  if (!userId) {
+    return null;
+  }
+  return <MascotWidgetInner key={userId} userId={userId} />;
+}
+
+function MascotWidgetInner({ userId }: { userId: string }) {
+  const { prefs, profile, userEmail, refreshProfile } = useTheme();
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<WidgetTab>("ai");
   const [savingMood, setSavingMood] = useState(false);
@@ -62,7 +112,9 @@ export function MascotWidget() {
     userId: string;
     tasks: PendingTask[];
   } | null>(null);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() =>
+    readStoredChat(userId)
+  );
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
@@ -102,6 +154,10 @@ export function MascotWidget() {
   }, []);
 
   useEffect(() => {
+    writeStoredChat(userId, chatMessages);
+  }, [userId, chatMessages]);
+
+  useEffect(() => {
     if (activeTab === "chat" && open) {
       chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
@@ -114,6 +170,12 @@ export function MascotWidget() {
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           setRunning(false);
+          playBell();
+          if ("Notification" in window && Notification.permission === "granted") {
+            new Notification("Kabanio Pomodoro", {
+              body: "Hết giờ tập trung! Nghỉ ngơi chút nhé 🎉",
+            });
+          }
           return 0;
         }
         return prev - 1;
@@ -132,7 +194,6 @@ export function MascotWidget() {
       isTimeUp &&
       !running &&
       mode === "focus" &&
-      userId &&
       !focusAwardedRef.current
     ) {
       focusAwardedRef.current = true;
@@ -140,10 +201,6 @@ export function MascotWidget() {
       void awardUserXp(userId, 20).then(() => refreshProfile());
     }
   }, [isTimeUp, running, mode, userId, secondsLeft, refreshProfile]);
-
-  if (!userId) {
-    return null;
-  }
 
   const activePrefs = prefs ?? {
     user_id: userId,
@@ -188,34 +245,21 @@ export function MascotWidget() {
   }
 
   async function handleFetchReminder() {
-    if (!userId) return;
     setLoadingAi(true);
     setAiError(null);
 
     try {
       const tasks = await fetchPendingTasks(true);
 
-      const res = await fetch("/api/ai/personal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      const payload = await postAiJson<{ message?: string }>(
+        "/api/ai/personal",
+        {
           displayName,
           mascotName,
           mascotTone: tone.id,
           tasks,
-        }),
-      });
-
-      const payload = (await res.json()) as {
-        message?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(
-          payload.error || "Không thể lấy nhắc việc từ linh vật AI."
-        );
-      }
+        }
+      );
 
       setAiMessage(
         payload.message?.trim() || "Hôm nay bạn chưa có nhắc việc mới nào."
@@ -234,7 +278,7 @@ export function MascotWidget() {
   async function handleSendChat(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = chatInput.trim();
-    if (!text || chatLoading || !userId) return;
+    if (!text || chatLoading) return;
 
     const updatedMessages: ChatMessage[] = [
       ...chatMessages,
@@ -247,28 +291,13 @@ export function MascotWidget() {
 
     try {
       const tasks = await fetchPendingTasks();
-      const res = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          displayName,
-          mascotName,
-          mascotTone: tone.id,
-          tasks,
-          messages: updatedMessages,
-        }),
+      const payload = await postAiJson<{ reply?: string }>("/api/ai/chat", {
+        displayName,
+        mascotName,
+        mascotTone: tone.id,
+        tasks,
+        messages: updatedMessages,
       });
-
-      const payload = (await res.json()) as {
-        reply?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(
-          payload.error || "Không thể trò chuyện với linh vật AI."
-        );
-      }
 
       const replyText = payload.reply?.trim();
       if (!replyText) {
@@ -291,6 +320,7 @@ export function MascotWidget() {
     if (chatLoading) return;
     setChatMessages([]);
     setChatError(null);
+    writeStoredChat(userId, []);
   }
 
   function handleSwitchMode(nextMode: PomodoroMode) {
@@ -303,6 +333,15 @@ export function MascotWidget() {
   }
 
   function handleToggleTimer() {
+    const isStarting = secondsLeft === 0 || !running;
+    if (
+      isStarting &&
+      "Notification" in window &&
+      Notification.permission === "default"
+    ) {
+      void Notification.requestPermission();
+    }
+
     if (secondsLeft === 0) {
       setSecondsLeft(modeDuration);
       setRunning(true);
@@ -319,6 +358,16 @@ export function MascotWidget() {
         nextRunning ? Math.ceil(secondsLeft / 60) : 0
       );
     }
+  }
+
+  function handleSelectTab(tab: WidgetTab) {
+    playClick();
+    setActiveTab(tab);
+  }
+
+  function handleToggleOpen() {
+    playClick();
+    setOpen((prev) => !prev);
   }
 
   function handleResetTimer() {
@@ -436,7 +485,7 @@ export function MascotWidget() {
 
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={handleToggleOpen}
               aria-label="Đóng hộp linh vật"
               className="rounded-lg px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-slate-900/5 hover:text-slate-800"
             >
@@ -478,7 +527,7 @@ export function MascotWidget() {
               type="button"
               role="tab"
               aria-selected={activeTab === "ai"}
-              onClick={() => setActiveTab("ai")}
+              onClick={() => handleSelectTab("ai")}
               className={`rounded-lg px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition sm:px-2 sm:text-xs ${
                 activeTab === "ai"
                   ? "bg-indigo-600 text-white shadow-sm"
@@ -491,7 +540,7 @@ export function MascotWidget() {
               type="button"
               role="tab"
               aria-selected={activeTab === "chat"}
-              onClick={() => setActiveTab("chat")}
+              onClick={() => handleSelectTab("chat")}
               className={`rounded-lg px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition sm:px-2 sm:text-xs ${
                 activeTab === "chat"
                   ? "bg-indigo-600 text-white shadow-sm"
@@ -504,7 +553,7 @@ export function MascotWidget() {
               type="button"
               role="tab"
               aria-selected={activeTab === "pomodoro"}
-              onClick={() => setActiveTab("pomodoro")}
+              onClick={() => handleSelectTab("pomodoro")}
               className={`rounded-lg px-1.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition sm:px-2 sm:text-xs ${
                 activeTab === "pomodoro"
                   ? "bg-indigo-600 text-white shadow-sm"
@@ -735,7 +784,7 @@ export function MascotWidget() {
 
       <button
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={handleToggleOpen}
         aria-expanded={open}
         aria-label={`Mở linh vật ${mascotName}`}
         title={`Linh vật cấp ${evolution.tier}`}

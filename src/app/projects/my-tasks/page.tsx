@@ -5,8 +5,10 @@ import Link from "next/link";
 import { CountdownBadge } from "@/components/CountdownBadge";
 import { PriorityBadge } from "@/components/StatusBadge";
 import { useTheme } from "@/components/ThemeProvider";
+import { playSuccess } from "@/lib/sounds";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
-import { awardUserXp } from "@/lib/v3";
+import { awardUserXp, getUserLevelBadge } from "@/lib/v3";
+import { getMascotEvolution } from "@/lib/v4";
 import type { Task, TaskStatus } from "@/types/database";
 
 type FilterStatus = "all" | TaskStatus;
@@ -46,7 +48,7 @@ function extractProject(raw: RawTaskRow["projects"]): ProjectRef | null {
 }
 
 export default function MyTasksPage() {
-  const { userId } = useTheme();
+  const { userId, profile } = useTheme();
   const [tasks, setTasks] = useState<TaskWithProject[]>([]);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -158,8 +160,11 @@ export default function MyTasksPage() {
       return;
     }
 
-    if (prevStatus !== "done" && nextStatus === "done" && userId) {
-      await awardUserXp(userId, 15);
+    if (prevStatus !== "done" && nextStatus === "done") {
+      playSuccess();
+      if (userId) {
+        await awardUserXp(userId, 15);
+      }
     }
 
     setUpdatingIds((prev) => ({ ...prev, [task.id]: false }));
@@ -200,6 +205,62 @@ export default function MyTasksPage() {
         </div>
       ) : (
         <div className="space-y-4">
+          {(() => {
+            const doneCount = counts.done;
+            const totalCount = counts.all;
+            const percent =
+              totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+            const xp = profile?.xp ?? 0;
+            const streakDays = profile?.streak_days ?? 0;
+            const level = getUserLevelBadge(xp);
+            const evo = getMascotEvolution(xp);
+
+            return (
+              <section aria-label="Thành tích cá nhân" className="space-y-2">
+                <h2 className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
+                  Thành tích cá nhân
+                </h2>
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <div className="glass-surface rounded-2xl p-3.5">
+                    <p className="text-xs font-medium text-slate-500">
+                      Việc đã hoàn thành
+                    </p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-slate-900">
+                      {doneCount} / {totalCount}
+                    </p>
+                  </div>
+                  <div className="glass-surface rounded-2xl p-3.5">
+                    <p className="text-xs font-medium text-slate-500">
+                      Tỷ lệ hoàn thành
+                    </p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-indigo-600">
+                      {percent}%
+                    </p>
+                  </div>
+                  <div className="glass-surface rounded-2xl p-3.5">
+                    <p className="text-xs font-medium text-slate-500">
+                      Kinh nghiệm &amp; Cấp bậc
+                    </p>
+                    <p className="mt-1 text-lg font-bold tabular-nums text-slate-900">
+                      {xp} XP
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-medium text-slate-600">
+                      {level.emoji} {level.title} • {evo.badge} {evo.tier}
+                    </p>
+                  </div>
+                  <div className="glass-surface rounded-2xl p-3.5">
+                    <p className="text-xs font-medium text-slate-500">
+                      Chuỗi ngày học
+                    </p>
+                    <p className="mt-1 text-xl font-bold tabular-nums text-amber-600">
+                      🔥 {streakDays} ngày
+                    </p>
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
           <div className="glass-surface rounded-2xl p-3.5 sm:p-4">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap gap-2">

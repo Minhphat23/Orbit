@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { requireApiUser } from "@/lib/aiAuth";
 import { APP_FEATURES_GUIDE } from "@/lib/appKnowledge";
 import type { MascotTone, Task } from "@/types/database";
 
@@ -25,6 +26,8 @@ const TONE_GUIDE: Record<MascotTone, string> = {
 };
 
 export async function POST(req: Request) {
+  const auth = await requireApiUser(req);
+  if (auth instanceof NextResponse) return auth;
   let body: ChatRequestBody;
   try {
     const parsed: unknown = await req.json();

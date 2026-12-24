@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { CountdownBadge } from "@/components/CountdownBadge";
 import { getDisplayName } from "@/lib/profile";
+import { playSuccess } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import {
   ProjectMember,
@@ -16,6 +17,7 @@ export interface TaskModalProps {
   projectId: string;
   members: ProjectMember[];
   profilesMap?: Record<string, UserProfile>;
+  currentUserId?: string | null;
   canManage?: boolean;
   task?: Task | null;
   allTasks?: Task[];
@@ -44,6 +46,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   projectId,
   members,
   profilesMap = {},
+  currentUserId = null,
   canManage = true,
   task,
   allTasks = [],
@@ -57,6 +60,10 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 }) => {
   const isEditing = Boolean(task);
   const readOnlyFields = isEditing && !canManage;
+  const canEditStatus =
+    !isEditing ||
+    canManage ||
+    (Boolean(currentUserId) && task?.assignee_id === currentUserId);
 
   const [title, setTitle] = useState(task?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? "");
@@ -134,6 +141,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       return;
     }
 
+    playSuccess();
     onSaved();
   };
 
@@ -156,6 +164,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       return;
     }
 
+    playSuccess();
     onSaved();
   };
 
@@ -199,8 +208,9 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 
         {readOnlyFields && (
           <div className="mb-4 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs text-indigo-800">
-            Thành viên chỉ có quyền cập nhật trạng thái hoàn thành, nộp file và
-            bình luận.
+            {canEditStatus
+              ? "Thành viên chỉ có quyền cập nhật trạng thái hoàn thành, cờ SOS, nộp file và bình luận."
+              : "Bạn đang xem việc của đồng đội (chỉ người được giao hoặc Trưởng/Phó nhóm mới đổi trạng thái)."}
           </div>
         )}
 
@@ -389,7 +399,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               type="checkbox"
               checked={isSos}
               onChange={(e) => setIsSos(e.target.checked)}
-              disabled={busy}
+              disabled={busy || !canEditStatus}
               className="h-4 w-4 rounded border-gray-300 text-rose-600 focus:ring-rose-500"
             />
             <span>🆘 Bật cờ cầu cứu (đang kẹt, cần nhóm hỗ trợ)</span>
@@ -416,19 +426,21 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 disabled={busy}
                 className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               >
-                Hủy
+                {canEditStatus ? "Hủy" : "Đóng"}
               </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {saving
-                  ? "Đang lưu..."
-                  : isEditing
-                    ? "Lưu thay đổi"
-                    : "Tạo công việc"}
-              </button>
+              {canEditStatus && (
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {saving
+                    ? "Đang lưu..."
+                    : isEditing
+                      ? "Lưu thay đổi"
+                      : "Tạo công việc"}
+                </button>
+              )}
             </div>
           </div>
         </form>

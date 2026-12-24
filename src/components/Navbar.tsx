@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import React from "react";
+import React, { useState } from "react";
 import { THEME_OPTIONS } from "@/lib/profile";
+import { isSoundMuted, playClick, setSoundMuted } from "@/lib/sounds";
 import { getUserLevelBadge } from "@/lib/v3";
 import type { ThemeId } from "@/types/database";
 
@@ -27,9 +28,19 @@ export const Navbar: React.FC<NavbarProps> = ({
   theme = "liquid-glass",
   onThemeChange,
 }) => {
+  const [muted, setMuted] = useState(() => isSoundMuted());
   const shownName = displayName?.trim() || userEmail?.split("@")[0] || "";
   const initial = (shownName || "S").charAt(0).toUpperCase();
   const level = getUserLevelBadge(xp);
+
+  const handleToggleSound = () => {
+    const nextMuted = !muted;
+    setSoundMuted(nextMuted);
+    setMuted(nextMuted);
+    if (!nextMuted) {
+      playClick();
+    }
+  };
 
   return (
     <header className="glass-nav sticky top-0 z-50 w-full">
@@ -106,6 +117,17 @@ export const Navbar: React.FC<NavbarProps> = ({
               ))}
             </select>
           )}
+
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            title="Bật/tắt âm thanh tương tác"
+            aria-label="Bật/tắt âm thanh tương tác"
+            aria-pressed={muted}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white/70 text-sm transition hover:bg-white"
+          >
+            <span suppressHydrationWarning>{muted ? "🔇" : "🔊"}</span>
+          </button>
 
           {shownName && (
             <Link

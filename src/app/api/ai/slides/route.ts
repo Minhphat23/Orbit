@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { requireApiUser } from "@/lib/aiAuth";
 
 interface SlideTaskInput {
   title: string;
@@ -20,6 +21,8 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export async function POST(req: Request) {
+  const auth = await requireApiUser(req);
+  if (auth instanceof NextResponse) return auth;
   let body: Partial<SlidesRequestBody>;
   try {
     const parsed: unknown = await req.json();

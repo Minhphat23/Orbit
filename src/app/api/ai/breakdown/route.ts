@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { requireApiUser } from "@/lib/aiAuth";
 import type { TaskPriority } from "@/types/database";
 
 interface BreakdownRequestBody {
@@ -60,6 +61,9 @@ function sanitizeTasks(raw: unknown): GeneratedTask[] {
 }
 
 export async function POST(req: Request) {
+  const auth = await requireApiUser(req);
+  if (auth instanceof NextResponse) return auth;
+
   let body: Partial<BreakdownRequestBody>;
   try {
     const parsed: unknown = await req.json();

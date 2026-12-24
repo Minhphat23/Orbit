@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { postAiJson } from "@/lib/aiClient";
 import type { Project, Task } from "@/types/database";
 
 export interface AiToolsPanelProps {
@@ -60,24 +61,14 @@ export const AiToolsPanel: React.FC<AiToolsPanelProps> = ({
   const callAiEndpoint = async (
     tab: AiToolTab,
     url: string,
-    payload: Record<string, unknown>,
-    fallbackError: string
+    payload: Record<string, unknown>
   ) => {
     setLoadingTab(tab);
     setCopied(false);
     setErrors((prev) => ({ ...prev, [tab]: undefined }));
 
     try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      const data = (await res.json()) as { result?: string; error?: string };
-      if (!res.ok) {
-        throw new Error(data.error || fallbackError);
-      }
+      const data = await postAiJson<{ result?: string }>(url, payload);
 
       const content = data.result?.trim() ?? "";
       if (!content) {
@@ -108,26 +99,19 @@ export const AiToolsPanel: React.FC<AiToolsPanelProps> = ({
       return;
     }
 
-    void callAiEndpoint(
-      "defense",
-      "/api/ai/defense",
-      { projectName: project.name, summary: trimmed },
-      "Không thể tạo câu hỏi phản biện bằng AI."
-    );
+    void callAiEndpoint("defense", "/api/ai/defense", {
+      projectName: project.name,
+      summary: trimmed,
+    });
   };
 
   const handleRunSlides = () => {
-    void callAiEndpoint(
-      "slides",
-      "/api/ai/slides",
-      {
-        projectName: project.name,
-        description: project.description,
-        tasks: tasks.map(({ title, status }) => ({ title, status })),
-        memberNames,
-      },
-      "Không thể tạo dàn ý slide bằng AI."
-    );
+    void callAiEndpoint("slides", "/api/ai/slides", {
+      projectName: project.name,
+      description: project.description,
+      tasks: tasks.map(({ title, status }) => ({ title, status })),
+      memberNames,
+    });
   };
 
   const handleRunProofread = () => {
@@ -140,12 +124,7 @@ export const AiToolsPanel: React.FC<AiToolsPanelProps> = ({
       return;
     }
 
-    void callAiEndpoint(
-      "proofread",
-      "/api/ai/proofread",
-      { text: trimmed },
-      "Không thể soát lỗi văn bản bằng AI."
-    );
+    void callAiEndpoint("proofread", "/api/ai/proofread", { text: trimmed });
   };
 
   const activeResult = results[activeTab];

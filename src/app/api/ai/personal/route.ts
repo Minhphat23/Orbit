@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { requireApiUser } from "@/lib/aiAuth";
 import type { MascotTone, Task } from "@/types/database";
 
 type PersonalTask = Pick<Task, "title" | "status" | "priority" | "due_date">;
@@ -18,6 +19,8 @@ const TONE_GUIDE: Record<MascotTone, string> = {
 };
 
 export async function POST(req: Request) {
+  const auth = await requireApiUser(req);
+  if (auth instanceof NextResponse) return auth;
   let body: PersonalRequestBody;
   try {
     const parsed: unknown = await req.json();

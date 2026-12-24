@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { requireApiUser } from "@/lib/aiAuth";
 
 interface ProofreadRequestBody {
   text: string;
 }
 
 export async function POST(req: Request) {
+  const auth = await requireApiUser(req);
+  if (auth instanceof NextResponse) return auth;
   let body: Partial<ProofreadRequestBody>;
   try {
     const parsed: unknown = await req.json();

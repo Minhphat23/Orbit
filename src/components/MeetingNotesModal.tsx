@@ -2,6 +2,8 @@
 
 import React, { useState } from "react";
 import { PriorityBadge } from "@/components/StatusBadge";
+import { postAiJson } from "@/lib/aiClient";
+import { playSuccess } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import { TaskPriority } from "@/types/database";
 
@@ -58,27 +60,14 @@ export const MeetingNotesModal: React.FC<MeetingNotesModalProps> = ({
     setError(null);
 
     try {
-      const res = await fetch("/api/ai/meeting", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectName,
-          notes: trimmedNotes,
-          deadline,
-        }),
-      });
-
-      const data = (await res.json()) as {
+      const data = await postAiJson<{
         summary?: string;
         tasks?: Omit<SuggestedTask, "selected">[];
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(
-          data.error || "Không thể tóm tắt ghi chú cuộc họp bằng AI."
-        );
-      }
+      }>("/api/ai/meeting", {
+        projectName,
+        notes: trimmedNotes,
+        deadline,
+      });
 
       const items = (data.tasks ?? []).map((task) => ({
         ...task,
@@ -137,6 +126,7 @@ export const MeetingNotesModal: React.FC<MeetingNotesModalProps> = ({
       return;
     }
 
+    playSuccess();
     onTasksCreated();
     onClose();
   };

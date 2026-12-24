@@ -7,8 +7,10 @@ import {
   castCoLeaderVote,
   demoteCoLeader,
   listRoleVotes,
+  transferLeadership,
 } from "@/lib/collaboration";
 import { getDisplayName } from "@/lib/profile";
+import { playSuccess } from "@/lib/sounds";
 import type {
   MemberRole,
   ProjectMember,
@@ -189,6 +191,39 @@ export const RoleVotingModal: React.FC<RoleVotingModalProps> = ({
     }
   };
 
+  const handleTransferLeadership = async (
+    targetUserId: string,
+    targetName: string
+  ) => {
+    if (!isLeader || submitting) return;
+    if (
+      !window.confirm(
+        `Bạn có chắc muốn nhượng quyền Trưởng nhóm cho ${targetName}? Bạn sẽ trở thành Thành viên.`
+      )
+    ) {
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      await transferLeadership(projectId, targetUserId);
+      playSuccess();
+      setSuccess(`Đã nhượng quyền Trưởng nhóm cho ${targetName}.`);
+      onUpdated();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Không thể nhượng quyền Trưởng nhóm."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
@@ -352,6 +387,22 @@ export const RoleVotingModal: React.FC<RoleVotingModalProps> = ({
                           className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
                         >
                           Hạ xuống Thành viên
+                        </button>
+                      )}
+
+                      {isLeader && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleTransferLeadership(
+                              member.user_id,
+                              displayName
+                            )
+                          }
+                          disabled={submitting}
+                          className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          👑 Nhượng Trưởng nhóm
                         </button>
                       )}
                     </div>

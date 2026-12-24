@@ -62,6 +62,20 @@ export async function demoteCoLeader(
   }
 }
 
+export async function transferLeadership(
+  projectId: string,
+  newLeaderId: string
+): Promise<void> {
+  const { error } = await supabase.rpc("transfer_project_leadership", {
+    p_project_id: projectId,
+    p_new_leader_id: newLeaderId,
+  });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
 export async function applyCoLeaderVote(projectId: string): Promise<string> {
   const { data, error } = await supabase.rpc("apply_co_leader_vote", {
     p_project_id: projectId,

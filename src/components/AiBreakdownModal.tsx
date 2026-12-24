@@ -2,6 +2,8 @@
 
 import React, { useState } from "react";
 import { PriorityBadge } from "@/components/StatusBadge";
+import { postAiJson } from "@/lib/aiClient";
+import { playSuccess } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import { TaskPriority } from "@/types/database";
 
@@ -51,26 +53,13 @@ export const AiBreakdownModal: React.FC<AiBreakdownModalProps> = ({
     setError(null);
 
     try {
-      const res = await fetch("/api/ai/breakdown", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectName,
-          description: promptDescription,
-          deadline,
-        }),
-      });
-
-      const data = (await res.json()) as {
+      const data = await postAiJson<{
         tasks?: Omit<SuggestedTask, "selected">[];
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(
-          data.error || "Không thể tạo danh sách công việc bằng AI."
-        );
-      }
+      }>("/api/ai/breakdown", {
+        projectName,
+        description: promptDescription,
+        deadline,
+      });
 
       const items = (data.tasks ?? []).map((task) => ({
         ...task,
@@ -125,6 +114,7 @@ export const AiBreakdownModal: React.FC<AiBreakdownModalProps> = ({
       return;
     }
 
+    playSuccess();
     onCreated();
     onClose();
   };
