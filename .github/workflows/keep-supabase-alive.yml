@@ -10,7 +10,7 @@ jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase REST API
+      - name: Ping Supabase API
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -19,7 +19,8 @@ jobs:
             echo "Missing SUPABASE_URL or SUPABASE_ANON_KEY GitHub Secrets."
             exit 1
           fi
-          curl -fsS "${SUPABASE_URL}/rest/v1/" \
-            -H "apikey: ${SUPABASE_ANON_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" > /dev/null
+          BASE_URL="${SUPABASE_URL%/}"
+          # Use only `apikey` header so both legacy JWT keys and new `sb_publishable_` keys succeed
+          curl -fsS "${BASE_URL}/auth/v1/health" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" > /dev/null
           echo "Supabase ping succeeded!"
