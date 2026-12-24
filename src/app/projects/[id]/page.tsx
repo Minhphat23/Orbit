@@ -595,6 +595,8 @@ function ProjectDetailContent() {
             tasks={tasks}
             members={members}
             profilesMap={profilesMap}
+            currentUserId={userId}
+            canManage={canManage}
             onStatusChange={handleStatusChange}
             onSelectTask={openEditModal}
           />
@@ -686,6 +688,8 @@ function ProjectDetailContent() {
               tasks={filteredTasks}
               members={members}
               profilesMap={profilesMap}
+              currentUserId={userId}
+              canManage={canManage}
               onStatusChange={handleStatusChange}
               onToggleSos={handleToggleSos}
               onSelectTask={openEditModal}

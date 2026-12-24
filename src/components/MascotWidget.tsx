@@ -408,7 +408,7 @@ export function MascotWidget() {
         <div
           role="dialog"
           aria-label="Trợ lý linh vật AI cá nhân"
-          className="glass-surface w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 rounded-2xl p-4 shadow-xl"
+          className="glass-modal w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 rounded-2xl border border-white/80 p-4 shadow-2xl"
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">

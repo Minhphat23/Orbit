@@ -142,14 +142,16 @@ body {
   -webkit-backdrop-filter: blur(10px);
 }
 
+[data-theme="liquid-glass"] .glass-modal,
 [data-theme="liquid-glass"] [role="dialog"] > .bg-white,
 [data-theme="liquid-glass"] [role="dialog"] .glass-modal,
 [data-theme="liquid-glass"] .fixed.inset-0 .glass-surface,
+[data-theme="pastel-bloom"] .glass-modal,
 [data-theme="pastel-bloom"] [role="dialog"] > .bg-white,
 [data-theme="pastel-bloom"] [role="dialog"] .glass-modal,
 [data-theme="pastel-bloom"] .fixed.inset-0 .glass-surface {
-  background-color: rgba(255, 255, 255, 0.92);
-  border-color: rgba(255, 255, 255, 0.95);
+  background-color: rgba(255, 255, 255, 0.94);
+  border-color: rgba(255, 255, 255, 0.96);
   box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 1);
   backdrop-filter: blur(28px) saturate(180%);
   -webkit-backdrop-filter: blur(28px) saturate(180%);

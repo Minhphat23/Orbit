@@ -199,6 +199,25 @@ export async function sendKudos(input: {
   badge: string;
   message: string;
 }): Promise<ProjectKudos> {
+  const { data: rpcData, error: rpcError } = await supabase.rpc(
+    "send_project_kudos",
+    {
+      p_project_id: input.project_id,
+      p_receiver_id: input.receiver_id,
+      p_badge: input.badge,
+      p_message: input.message.trim(),
+    }
+  );
+
+  if (!rpcError && rpcData) {
+    return rpcData as ProjectKudos;
+  }
+
+  if (rpcError && !rpcError.message.includes("send_project_kudos")) {
+    throw new Error(rpcError.message);
+  }
+
+  // Fallback if v4_hotfix.sql hasn't been applied yet
   const { data, error } = await supabase
     .from("project_kudos")
     .insert({ ...input, message: input.message.trim() })

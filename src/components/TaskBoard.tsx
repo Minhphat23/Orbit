@@ -15,6 +15,8 @@ export interface TaskBoardProps {
   tasks: Task[];
   members: ProjectMember[];
   profilesMap?: Record<string, UserProfile>;
+  currentUserId?: string | null;
+  canManage?: boolean;
   onStatusChange: (taskId: string, status: TaskStatus) => Promise<void>;
   onSelectTask: (task: Task) => void;
   onToggleSos?: (taskId: string, nextSos: boolean) => Promise<void>;
@@ -49,6 +51,8 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
   tasks,
   members,
   profilesMap = {},
+  currentUserId = null,
+  canManage = false,
   onStatusChange,
   onSelectTask,
   onToggleSos,
@@ -161,12 +165,20 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                   const blocker = task.blocked_by
                     ? taskMap.get(task.blocked_by)
                     : undefined;
+                  const canModifyTask =
+                    canManage ||
+                    (Boolean(currentUserId) &&
+                      task.assignee_id === currentUserId);
 
                   return (
                     <article
                       key={task.id}
-                      draggable={updatingId !== task.id}
+                      draggable={canModifyTask && updatingId !== task.id}
                       onDragStart={(e) => {
+                        if (!canModifyTask) {
+                          e.preventDefault();
+                          return;
+                        }
                         e.dataTransfer.setData("text/plain", task.id);
                         e.dataTransfer.effectAllowed = "move";
                         setDraggingId(task.id);
@@ -262,37 +274,48 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                           Trạng thái
                         </label>
                         <div className="flex items-center gap-1.5">
-                          {onToggleSos && task.status !== "done" && (
-                            <button
-                              type="button"
-                              disabled={updatingId === task.id}
-                              onClick={() =>
-                                void handleSosToggle(task.id, !task.is_sos)
-                              }
-                              title={
-                                task.is_sos ? "Tắt cờ cầu cứu" : "Bật cờ cầu cứu"
-                              }
-                              aria-pressed={Boolean(task.is_sos)}
-                              aria-label={
-                                task.is_sos ? "Tắt cờ cầu cứu" : "Bật cờ cầu cứu"
-                              }
-                              className={`rounded-md border px-1.5 py-1 text-xs leading-none transition disabled:opacity-50 ${
-                                task.is_sos
-                                  ? "border-rose-300 bg-rose-100 text-rose-700"
-                                  : "border-gray-200 bg-gray-50 text-gray-500 hover:border-rose-200 hover:bg-rose-50"
-                              }`}
-                            >
-                              🆘
-                            </button>
-                          )}
+                          {onToggleSos &&
+                            task.status !== "done" &&
+                            canModifyTask && (
+                              <button
+                                type="button"
+                                disabled={updatingId === task.id}
+                                onClick={() =>
+                                  void handleSosToggle(task.id, !task.is_sos)
+                                }
+                                title={
+                                  task.is_sos
+                                    ? "Tắt cờ cầu cứu"
+                                    : "Bật cờ cầu cứu"
+                                }
+                                aria-pressed={Boolean(task.is_sos)}
+                                aria-label={
+                                  task.is_sos
+                                    ? "Tắt cờ cầu cứu"
+                                    : "Bật cờ cầu cứu"
+                                }
+                                className={`rounded-md border px-1.5 py-1 text-xs leading-none transition disabled:opacity-50 ${
+                                  task.is_sos
+                                    ? "border-rose-300 bg-rose-100 text-rose-700"
+                                    : "border-gray-200 bg-gray-50 text-gray-500 hover:border-rose-200 hover:bg-rose-50"
+                                }`}
+                              >
+                                🆘
+                              </button>
+                            )}
                           <select
                             id={`status-${task.id}`}
                             value={task.status}
-                            disabled={updatingId === task.id}
+                            disabled={!canModifyTask || updatingId === task.id}
+                            title={
+                              canModifyTask
+                                ? "Đổi trạng thái công việc"
+                                : "Chỉ người được giao hoặc Trưởng/Phó nhóm mới đổi được"
+                            }
                             onChange={(e) =>
                               handleChange(task.id, e.target.value as TaskStatus)
                             }
-                            className="rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                            className="rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 focus:border-indigo-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {COLUMNS.map((opt) => (
                               <option key={opt.status} value={opt.status}>

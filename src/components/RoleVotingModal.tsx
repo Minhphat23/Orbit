@@ -5,6 +5,7 @@ import {
   applyCoLeaderVote,
   appointCoLeader,
   castCoLeaderVote,
+  demoteCoLeader,
   listRoleVotes,
 } from "@/lib/collaboration";
 import { getDisplayName } from "@/lib/profile";
@@ -166,6 +167,28 @@ export const RoleVotingModal: React.FC<RoleVotingModalProps> = ({
     }
   };
 
+  const handleDemote = async (targetUserId: string, targetName: string) => {
+    if (!isLeader || submitting) return;
+
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      await demoteCoLeader(projectId, targetUserId);
+      setSuccess(`Đã chuyển ${targetName} về vai trò Thành viên.`);
+      onUpdated();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Không thể hạ vai trò Phó nhóm."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
@@ -285,7 +308,7 @@ export const RoleVotingModal: React.FC<RoleVotingModalProps> = ({
 
                   {isNonLeader && (
                     <div className="flex shrink-0 flex-wrap items-center gap-2 self-end sm:self-center">
-                      {currentUserId && (
+                      {currentUserId && member.user_id !== currentUserId ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -300,18 +323,35 @@ export const RoleVotingModal: React.FC<RoleVotingModalProps> = ({
                         >
                           Bầu làm Phó nhóm
                         </button>
+                      ) : (
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+                          Không thể tự bầu
+                        </span>
                       )}
 
-                      {isLeader && (
+                      {isLeader && member.role !== "co_leader" && (
                         <button
                           type="button"
                           onClick={() =>
                             handleAppoint(member.user_id, displayName)
                           }
-                          disabled={submitting || member.role === "co_leader"}
+                          disabled={submitting}
                           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Chỉ định Phó nhóm
+                        </button>
+                      )}
+
+                      {isLeader && member.role === "co_leader" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleDemote(member.user_id, displayName)
+                          }
+                          disabled={submitting}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          Hạ xuống Thành viên
                         </button>
                       )}
                     </div>
@@ -336,14 +376,16 @@ export const RoleVotingModal: React.FC<RoleVotingModalProps> = ({
             >
               Đóng
             </button>
-            <button
-              type="button"
-              onClick={handleApplyVote}
-              disabled={submitting || loading || votes.length === 0}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {submitting ? "Đang xử lý..." : "Chốt kết quả bỏ phiếu"}
-            </button>
+            {isLeader && (
+              <button
+                type="button"
+                onClick={handleApplyVote}
+                disabled={submitting || loading || votes.length === 0}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {submitting ? "Đang xử lý..." : "Chốt kết quả bỏ phiếu"}
+              </button>
+            )}
           </div>
         </div>
       </div>
