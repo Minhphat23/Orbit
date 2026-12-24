@@ -18,6 +18,7 @@ export interface TaskModalProps {
   profilesMap?: Record<string, UserProfile>;
   canManage?: boolean;
   task?: Task | null;
+  allTasks?: Task[];
   onClose: () => void;
   onSaved: () => void;
   attachmentsSlot?: React.ReactNode;
@@ -45,6 +46,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   profilesMap = {},
   canManage = true,
   task,
+  allTasks = [],
   onClose,
   onSaved,
   attachmentsSlot,
@@ -66,6 +68,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   const [dueDate, setDueDate] = useState(
     task?.due_date ? task.due_date.slice(0, 10) : ""
   );
+  const [isSos, setIsSos] = useState(Boolean(task?.is_sos));
+  const [blockedBy, setBlockedBy] = useState(task?.blocked_by ?? "");
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,7 +88,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
 
       const { error: dbError } = await supabase
         .from("tasks")
-        .update({ status })
+        .update({ status, is_sos: isSos })
         .eq("id", task.id);
 
       setSaving(false);
@@ -115,6 +119,8 @@ export const TaskModal: React.FC<TaskModalProps> = ({
       priority,
       assignee_id: assigneeId || null,
       due_date: dueDate || null,
+      is_sos: isSos,
+      blocked_by: blockedBy || null,
     };
 
     const { error: dbError } = task
@@ -344,6 +350,50 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               />
             </div>
           </div>
+
+          <div>
+            <label
+              htmlFor="task-blocked-by"
+              className="mb-1 block text-sm font-medium text-gray-700"
+            >
+              ⛓️ Phụ thuộc (chờ việc khác xong trước)
+            </label>
+            <select
+              id="task-blocked-by"
+              value={blockedBy}
+              onChange={(e) => setBlockedBy(e.target.value)}
+              disabled={busy || !canManage}
+              className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500"
+            >
+              <option value="">Không phụ thuộc</option>
+              {allTasks
+                .filter((t) => t.id !== task?.id)
+                .map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.title}
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <label
+            htmlFor="task-is-sos"
+            className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-sm font-medium transition ${
+              isSos
+                ? "border-rose-300 bg-rose-50 text-rose-800"
+                : "border-gray-200 bg-gray-50/70 text-gray-700 hover:bg-gray-100/70"
+            }`}
+          >
+            <input
+              id="task-is-sos"
+              type="checkbox"
+              checked={isSos}
+              onChange={(e) => setIsSos(e.target.checked)}
+              disabled={busy}
+              className="h-4 w-4 rounded border-gray-300 text-rose-600 focus:ring-rose-500"
+            />
+            <span>🆘 Bật cờ cầu cứu (đang kẹt, cần nhóm hỗ trợ)</span>
+          </label>
 
           <div className="flex items-center justify-between gap-3 border-t border-gray-100 pt-4">
             {isEditing && canManage ? (

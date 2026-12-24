@@ -2,7 +2,7 @@
 // Whenever new features ship in future versions, update APP_VERSION & APP_FEATURES_GUIDE here
 // and the AI chatbot automatically knows everything about the latest release.
 
-export const APP_VERSION = "v3.1";
+export const APP_VERSION = "v4.0";
 
 export const APP_FEATURES_GUIDE = `
 TỔNG QUAN ỨNG DỤNG KABANIO (${APP_VERSION}):
@@ -49,4 +49,13 @@ Kabanio là web/app quản lý công việc, đồ án nhóm và trợ lý học
 - Đổi Avatar, Username, chọn 4 giao diện (Liquid Glass kiểu iPhone, Minimal Light, Midnight Dark, Pastel Bloom).
 - Linh vật AI ở góc màn hình là RIÊNG TƯ (chỉ chủ tài khoản thấy): tùy chỉnh hình dáng/ảnh, tên, tính cách (Thân thiện / Nghiêm khắc / Vui tính), gồm 3 tab: Nhắc việc AI, Trò chuyện AI, và đồng hồ Pomodoro 25 phút.
 - Cài như App điện thoại (PWA): trên iPhone mở bằng Safari → Chia sẻ → Thêm vào MH chính; trên Android mở bằng Chrome → 3 chấm → Cài đặt ứng dụng.
+
+8. TÍNH NĂNG MỚI KABANIO v4.0:
+- Tab "🛠️ Công cụ AI": Giả lập Giảng viên phản biện (Mock Defense — 5 câu hỏi xoáy sâu + gợi ý trả lời), Tạo dàn ý Slide & Kịch bản thuyết trình từ tiến độ dự án, và Trình đếm từ + AI soát lỗi/văn phong học thuật.
+- Tab "🗓️ Lịch rảnh & Quỹ": Lịch rảnh chung When2Meet mini (7 ngày × Sáng/Chiều/Tối tự tìm giờ rảnh chung tốt nhất) và Quỹ nhóm & Chia tiền minh bạch (tự chia đều + tick đã chuyển khoản).
+- Tab "💛 Kudos & Góp ý": Gửi thẻ khen ngợi Kudos (+10 XP cho đồng đội) và Hộp góp ý ẩn danh giữa kỳ (không lộ tên tác giả).
+- Nút "🎡 Vòng quay" (quay vòng tròn may mắn chọn ngẫu nhiên thành viên làm việc) và nút "📅 Lịch .ics" (tải toàn bộ deadline nhập vào Google/Apple Calendar).
+- Cờ cầu cứu "🆘 Đang kẹt" (bật trực tiếp trên thẻ hoặc TaskModal để phát sáng đỏ nhờ nhóm hỗ trợ) và Phụ thuộc công việc "⛓️ Chờ việc khác xong trước" (Blocked By).
+- Linh vật AI tiến hóa theo XP (hào quang Đồng → Bạc → Vàng → Kim Cương), Học cùng nhau Live (hiện huy hiệu "🎧 Tập trung" khi bật Pomodoro + nhạc mưa Lofi tạo bằng Web Audio), và Check-in tâm trạng hàng ngày (Daily Mood).
+- Phím tắt lệnh nhanh "Ctrl + K" (hoặc Cmd + K): nhảy nhanh tới bất kỳ dự án, trang hoặc đổi 4 theme tức thì.
 `.trim();

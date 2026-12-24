@@ -6,15 +6,20 @@ import { useParams, useRouter } from "next/navigation";
 import { ActivityLogDrawer } from "@/components/ActivityLogDrawer";
 import { AiBreakdownModal } from "@/components/AiBreakdownModal";
 import { AiSummaryPanel } from "@/components/AiSummaryPanel";
+import { AiToolsPanel } from "@/components/AiToolsPanel";
+import { AvailabilityGrid } from "@/components/AvailabilityGrid";
 import { ContributionPanel } from "@/components/ContributionPanel";
 import { CountdownBadge } from "@/components/CountdownBadge";
 import { DeadlineCalendar } from "@/components/DeadlineCalendar";
+import { ExpenseSplitter } from "@/components/ExpenseSplitter";
 import { InviteQrModal } from "@/components/InviteQrModal";
+import { KudosFeedbackPanel } from "@/components/KudosFeedbackPanel";
 import { MeetingNotesModal } from "@/components/MeetingNotesModal";
 import { PeerReviewPanel } from "@/components/PeerReviewPanel";
 import { ProgressBar } from "@/components/ProgressBar";
 import { ProjectNotesResources } from "@/components/ProjectNotesResources";
 import { RoleVotingModal } from "@/components/RoleVotingModal";
+import { SpinWheelModal } from "@/components/SpinWheelModal";
 import { TaskAiReview } from "@/components/TaskAiReview";
 import { TaskAttachments } from "@/components/TaskAttachments";
 import { TaskBoard } from "@/components/TaskBoard";
@@ -24,6 +29,7 @@ import { TaskSubtasks } from "@/components/TaskSubtasks";
 import { useTheme } from "@/components/ThemeProvider";
 import { useProjectRealtime } from "@/hooks/useProjectRealtime";
 import { logProjectActivity } from "@/lib/activity";
+import { downloadProjectIcs } from "@/lib/ics";
 import { getDisplayName, getProfilesMap } from "@/lib/profile";
 import { deleteProject, leaveProject } from "@/lib/projects";
 import { supabase } from "@/lib/supabase";
@@ -60,7 +66,14 @@ function ProjectDetailContent() {
   const [copied, setCopied] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    "kanban" | "calendar" | "contribution" | "notes" | "peer"
+    | "kanban"
+    | "calendar"
+    | "contribution"
+    | "notes"
+    | "peer"
+    | "ai-tools"
+    | "logistics"
+    | "kudos"
   >("kanban");
   const [demoMode, setDemoMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -71,8 +84,10 @@ function ProjectDetailContent() {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [meetingOpen, setMeetingOpen] = useState(false);
   const [votingOpen, setVotingOpen] = useState(false);
+  const [spinOpen, setSpinOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
 
   const fetchProjectData = useCallback(async () => {
@@ -100,6 +115,7 @@ function ProjectDetailContent() {
 
     const loadedMembers = (membersRes.data as ProjectMember[] | null) ?? [];
     setError(null);
+    setNowMs(Date.now());
     setProject(projectRes.data as Project);
     setMembers(loadedMembers);
     setTasks((tasksRes.data as Task[] | null) ?? []);
@@ -167,6 +183,34 @@ function ProjectDetailContent() {
       userId,
       actorName,
       `đã chuyển "${targetTask?.title ?? "công việc"}" sang ${statusLabel}`
+    );
+  };
+
+  const handleToggleSos = async (taskId: string, nextSos: boolean) => {
+    const targetTask = tasks.find((t) => t.id === taskId);
+    const { error: updateError } = await supabase
+      .from("tasks")
+      .update({ is_sos: nextSos })
+      .eq("id", taskId);
+
+    if (updateError) {
+      setError(updateError.message || "Không thể cập nhật cờ SOS.");
+      return;
+    }
+
+    setTasks((prev) =>
+      prev.map((task) =>
+        task.id === taskId ? { ...task, is_sos: nextSos } : task
+      )
+    );
+
+    void logProjectActivity(
+      projectId,
+      userId,
+      actorName,
+      nextSos
+        ? `🆘 đã bật cờ cầu cứu cho "${targetTask?.title ?? "công việc"}"`
+        : `đã tắt cờ SOS của "${targetTask?.title ?? "công việc"}"`
     );
   };
 
@@ -378,6 +422,21 @@ function ProjectDetailContent() {
               >
                 📱 Mã QR
               </button>
+              <button
+                type="button"
+                onClick={() => downloadProjectIcs(project, tasks)}
+                className="rounded-lg border border-gray-200 bg-white/80 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-white"
+                title="Tải file lịch .ics để nhập vào Google / Apple Calendar"
+              >
+                📅 Lịch .ics
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpinOpen(true)}
+                className="rounded-lg border border-gray-200 bg-white/80 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-white"
+              >
+                🎡 Vòng quay
+              </button>
               <ActivityLogDrawer projectId={project.id} />
               <button
                 type="button"
@@ -441,6 +500,13 @@ function ProjectDetailContent() {
                 {members.map((member) => {
                   const prof = profilesMap[member.user_id];
                   const displayName = getDisplayName(prof, member.user_email);
+                  const todayStr = new Date().toISOString().slice(0, 10);
+                  const todayMood =
+                    prof?.daily_mood_date === todayStr ? prof.daily_mood : "";
+                  const isFocusing = Boolean(
+                    prof?.focus_until &&
+                      Date.parse(prof.focus_until) > nowMs
+                  );
                   return (
                     <span
                       key={member.user_id}
@@ -459,6 +525,22 @@ function ProjectDetailContent() {
                         </span>
                       )}
                       <span>{displayName}</span>
+                      {todayMood && (
+                        <span
+                          title={`Tâm trạng hôm nay: ${todayMood}`}
+                          className="text-[11px]"
+                        >
+                          {todayMood.split(" ")[0]}
+                        </span>
+                      )}
+                      {isFocusing && (
+                        <span
+                          title="Đang bật đồng hồ tập trung Pomodoro"
+                          className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700"
+                        >
+                          🎧 Tập trung
+                        </span>
+                      )}
                       {member.role === "leader" && (
                         <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
                           Nhóm trưởng
@@ -526,7 +608,10 @@ function ProjectDetailContent() {
                 { id: "calendar", label: "📅 Lịch Deadline" },
                 { id: "contribution", label: "📊 Đóng góp & Báo cáo" },
                 { id: "notes", label: "📚 Ghi chú & Tài liệu" },
-                { id: "peer", label: "⭐ Đánh giá ẩn danh" },
+                { id: "ai-tools", label: "🛠️ Công cụ AI" },
+                { id: "logistics", label: "🗓️ Lịch rảnh & Quỹ" },
+                { id: "kudos", label: "💛 Kudos & Góp ý" },
+                { id: "peer", label: "⭐ Đánh giá cuối kỳ" },
               ] as const
             ).map((tab) => (
               <button
@@ -602,6 +687,7 @@ function ProjectDetailContent() {
               members={members}
               profilesMap={profilesMap}
               onStatusChange={handleStatusChange}
+              onToggleSos={handleToggleSos}
               onSelectTask={openEditModal}
             />
           )}
@@ -633,6 +719,42 @@ function ProjectDetailContent() {
             />
           )}
 
+          {activeTab === "ai-tools" && (
+            <AiToolsPanel
+              project={project}
+              tasks={tasks}
+              memberNames={members.map((m) =>
+                getDisplayName(profilesMap[m.user_id], m.user_email)
+              )}
+            />
+          )}
+
+          {activeTab === "logistics" && (
+            <div className="space-y-6">
+              <AvailabilityGrid
+                projectId={project.id}
+                userId={userId}
+                members={members}
+                profilesMap={profilesMap}
+              />
+              <ExpenseSplitter
+                projectId={project.id}
+                userId={userId}
+                members={members}
+                profilesMap={profilesMap}
+              />
+            </div>
+          )}
+
+          {activeTab === "kudos" && (
+            <KudosFeedbackPanel
+              projectId={project.id}
+              userId={userId}
+              members={members}
+              profilesMap={profilesMap}
+            />
+          )}
+
           {activeTab === "peer" && (
             <PeerReviewPanel
               projectId={project.id}
@@ -650,6 +772,7 @@ function ProjectDetailContent() {
           members={members}
           profilesMap={profilesMap}
           memberWorkload={memberWorkload}
+          allTasks={tasks}
           canManage={canManage}
           task={selectedTask}
           onClose={closeModal}
@@ -745,6 +868,14 @@ function ProjectDetailContent() {
           projectName={project.name}
           inviteCode={project.invite_code}
           onClose={() => setQrOpen(false)}
+        />
+      )}
+
+      {spinOpen && (
+        <SpinWheelModal
+          members={members}
+          profilesMap={profilesMap}
+          onClose={() => setSpinOpen(false)}
         />
       )}
     </main>

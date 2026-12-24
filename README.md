@@ -18,6 +18,7 @@ Web quản lý công việc, tiến độ đồ án nhóm, tương tác realtime
    - `supabase/v2_wave_b.sql` (Phân quyền 3 cấp, Bầu phó nhóm, bucket `attachments`)
    - `supabase/v2_wave_c.sql` (Nhật ký thông báo `activity_logs`)
    - `supabase/v3_all.sql` (Checklist việc con, Thư viện tài liệu, Chấm điểm chéo ẩn danh, Ghim thông báo, Ghi chú chung, Webhook & XP/Streak)
+   - `supabase/v4_all.sql` (Lịch rảnh chung, Quỹ nhóm chia tiền, Kudos, Góp ý ẩn danh, Cờ SOS, Phụ thuộc việc, Daily Mood, Live Focus & tự cấp quyền GRANT)
 3. Bật Realtime: vào **Database → Publications → `supabase_realtime`** và bật cho 3 bảng `tasks`, `task_comments`, `activity_logs`.
 4. Lấy `Project URL` và `anon public key` trong **Project Settings → API**.
 5. Lấy `GEMINI_API_KEY` miễn phí tại [aistudio.google.com](https://aistudio.google.com).

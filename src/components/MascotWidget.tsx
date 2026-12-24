@@ -10,6 +10,13 @@ import {
   getDisplayName,
 } from "@/lib/profile";
 import { supabase } from "@/lib/supabase";
+import { awardUserXp } from "@/lib/v3";
+import {
+  DAILY_MOODS,
+  getMascotEvolution,
+  saveDailyMood,
+  setLiveFocusStatus,
+} from "@/lib/v4";
 import type { MascotTone, Task } from "@/types/database";
 
 type WidgetTab = "ai" | "chat" | "pomodoro";
@@ -42,9 +49,10 @@ function formatTime(totalSeconds: number): string {
 }
 
 export function MascotWidget() {
-  const { userId, prefs, profile, userEmail } = useTheme();
+  const { userId, prefs, profile, userEmail, refreshProfile } = useTheme();
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<WidgetTab>("ai");
+  const [savingMood, setSavingMood] = useState(false);
 
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -63,8 +71,35 @@ export function MascotWidget() {
   const [mode, setMode] = useState<PomodoroMode>("focus");
   const [secondsLeft, setSecondsLeft] = useState(FOCUS_SECONDS);
   const [running, setRunning] = useState(false);
+  const [rainOn, setRainOn] = useState(false);
+  const focusAwardedRef = useRef(false);
+  const rainAudioRef = useRef<{
+    ctx: AudioContext;
+    source: AudioBufferSourceNode;
+    gain: GainNode;
+  } | null>(null);
 
   const isTimeUp = secondsLeft === 0;
+
+  function stopRainAudio() {
+    const current = rainAudioRef.current;
+    if (!current) return;
+    rainAudioRef.current = null;
+    try {
+      current.source.stop();
+      current.source.disconnect();
+      current.gain.disconnect();
+      void current.ctx.close();
+    } catch {
+      // Ignore already stopped/closed audio nodes
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      stopRainAudio();
+    };
+  }, []);
 
   useEffect(() => {
     if (activeTab === "chat" && open) {
@@ -88,6 +123,24 @@ export function MascotWidget() {
     return () => window.clearInterval(intervalId);
   }, [running, isTimeUp]);
 
+  useEffect(() => {
+    if (running && secondsLeft > 0) {
+      focusAwardedRef.current = false;
+      return;
+    }
+    if (
+      isTimeUp &&
+      !running &&
+      mode === "focus" &&
+      userId &&
+      !focusAwardedRef.current
+    ) {
+      focusAwardedRef.current = true;
+      void setLiveFocusStatus(userId, 0);
+      void awardUserXp(userId, 20).then(() => refreshProfile());
+    }
+  }, [isTimeUp, running, mode, userId, secondsLeft, refreshProfile]);
+
   if (!userId) {
     return null;
   }
@@ -108,6 +161,10 @@ export function MascotWidget() {
   const mascotName = activePrefs.ai_mascot_name.trim() || preset.label;
   const customImage = activePrefs.ai_mascot_image.trim();
   const modeDuration = mode === "focus" ? FOCUS_SECONDS : BREAK_SECONDS;
+  const evolution = getMascotEvolution(profile?.xp ?? 0);
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const currentMood =
+    profile?.daily_mood_date === todayStr ? (profile?.daily_mood ?? "") : "";
 
   async function fetchPendingTasks(forceRefresh = false): Promise<PendingTask[]> {
     if (!userId) return [];
@@ -240,20 +297,109 @@ export function MascotWidget() {
     setRunning(false);
     setMode(nextMode);
     setSecondsLeft(nextMode === "focus" ? FOCUS_SECONDS : BREAK_SECONDS);
+    if (mode === "focus") {
+      void setLiveFocusStatus(userId, 0);
+    }
   }
 
   function handleToggleTimer() {
     if (secondsLeft === 0) {
       setSecondsLeft(modeDuration);
       setRunning(true);
+      if (mode === "focus") {
+        void setLiveFocusStatus(userId, Math.ceil(modeDuration / 60));
+      }
       return;
     }
-    setRunning((prev) => !prev);
+    const nextRunning = !running;
+    setRunning(nextRunning);
+    if (mode === "focus") {
+      void setLiveFocusStatus(
+        userId,
+        nextRunning ? Math.ceil(secondsLeft / 60) : 0
+      );
+    }
   }
 
   function handleResetTimer() {
     setRunning(false);
     setSecondsLeft(modeDuration);
+    if (mode === "focus") {
+      void setLiveFocusStatus(userId, 0);
+    }
+  }
+
+  async function handleSelectMood(moodId: string) {
+    if (!userId || savingMood) return;
+    setSavingMood(true);
+    try {
+      await saveDailyMood(userId, moodId);
+      await refreshProfile();
+    } catch {
+      // Non-blocking if v4_all.sql hasn't been executed yet
+    } finally {
+      setSavingMood(false);
+    }
+  }
+
+  function handleToggleRain() {
+    if (rainOn) {
+      stopRainAudio();
+      setRainOn(false);
+      return;
+    }
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx();
+      const bufferSize = ctx.sampleRate * 3;
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99765 * b0 + white * 0.099046;
+        b1 = 0.963 * b1 + white * 0.2965164;
+        b2 = 0.57 * b2 + white * 1.0526913;
+        const pink = (b0 + b1 + b2 + white * 0.1848) * 0.06;
+        lastOut = (lastOut + 0.02 * white) / 1.02;
+        data[i] = pink * 0.65 + lastOut * 1.4;
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = "lowpass";
+      lowpass.frequency.value = 950;
+
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.value = 180;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.18;
+
+      source.connect(highpass);
+      highpass.connect(lowpass);
+      lowpass.connect(gain);
+      gain.connect(ctx.destination);
+      source.start();
+
+      rainAudioRef.current = { ctx, source, gain };
+      setRainOn(true);
+    } catch {
+      stopRainAudio();
+      setRainOn(false);
+    }
   }
 
   return (
@@ -296,6 +442,31 @@ export function MascotWidget() {
             >
               ✕
             </button>
+          </div>
+
+          <div
+            aria-label="Tâm trạng hôm nay"
+            className="mt-2.5 flex items-center gap-1 overflow-x-auto"
+          >
+            {DAILY_MOODS.map((mood) => {
+              const selected = currentMood === mood.id;
+              return (
+                <button
+                  key={mood.id}
+                  type="button"
+                  disabled={savingMood}
+                  onClick={() => void handleSelectMood(mood.id)}
+                  title={mood.label}
+                  className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-60 ${
+                    selected
+                      ? "border-indigo-500 bg-indigo-500/15 text-indigo-700"
+                      : "border-[var(--surface-border)] bg-[var(--surface-strong)] text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {mood.emoji} {mood.label}
+                </button>
+              );
+            })}
           </div>
 
           <div
@@ -534,6 +705,19 @@ export function MascotWidget() {
                   Đặt lại
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={handleToggleRain}
+                aria-pressed={rainOn}
+                className={`w-full rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                  rainOn
+                    ? "border-indigo-400 bg-indigo-500/15 text-indigo-700"
+                    : "border-[var(--surface-border)] bg-[var(--surface-strong)] text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {rainOn ? "🎧 Nhạc mưa Lofi: Bật" : "🎧 Nhạc mưa Lofi: Tắt"}
+              </button>
             </div>
           )}
 
@@ -554,7 +738,8 @@ export function MascotWidget() {
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
         aria-label={`Mở linh vật ${mascotName}`}
-        className="glass-surface group relative flex h-14 w-14 items-center justify-center rounded-full shadow-lg transition hover:scale-105 active:scale-95"
+        title={`Linh vật cấp ${evolution.tier}`}
+        className={`glass-surface group relative flex h-14 w-14 items-center justify-center rounded-full shadow-lg transition hover:scale-105 active:scale-95 ${evolution.ringClass}`}
       >
         {running && (
           <span
@@ -564,6 +749,12 @@ export function MascotWidget() {
             {formatTime(secondsLeft)}
           </span>
         )}
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-white text-[11px] shadow-sm ring-1 ring-slate-200"
+        >
+          {evolution.badge}
+        </span>
         <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full">
           {customImage ? (
             // eslint-disable-next-line @next/next/no-img-element

@@ -17,6 +17,7 @@ export interface TaskBoardProps {
   profilesMap?: Record<string, UserProfile>;
   onStatusChange: (taskId: string, status: TaskStatus) => Promise<void>;
   onSelectTask: (task: Task) => void;
+  onToggleSos?: (taskId: string, nextSos: boolean) => Promise<void>;
 }
 
 const COLUMNS: { status: TaskStatus; title: string; accent: string }[] = [
@@ -50,6 +51,7 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
   profilesMap = {},
   onStatusChange,
   onSelectTask,
+  onToggleSos,
 }) => {
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -63,10 +65,28 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
     return map;
   }, [members]);
 
+  const taskMap = useMemo(() => {
+    const map = new Map<string, Task>();
+    for (const item of tasks) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [tasks]);
+
   const handleChange = async (taskId: string, nextStatus: TaskStatus) => {
     setUpdatingId(taskId);
     try {
       await onStatusChange(taskId, nextStatus);
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleSosToggle = async (taskId: string, nextSos: boolean) => {
+    if (!onToggleSos) return;
+    setUpdatingId(taskId);
+    try {
+      await onToggleSos(taskId, nextSos);
     } finally {
       setUpdatingId(null);
     }
@@ -136,6 +156,11 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                   const avatarUrl = assigneeProfile?.avatar_url?.trim();
                   const formattedDue = formatDate(task.due_date);
                   const isDragging = draggingId === task.id;
+                  const isSosActive =
+                    Boolean(task.is_sos) && task.status !== "done";
+                  const blocker = task.blocked_by
+                    ? taskMap.get(task.blocked_by)
+                    : undefined;
 
                   return (
                     <article
@@ -150,9 +175,11 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                         setDraggingId(null);
                         setDragOverColumn(null);
                       }}
-                      className={`cursor-grab rounded-lg border border-gray-200 bg-white p-3.5 shadow-sm transition hover:border-indigo-200 hover:shadow active:cursor-grabbing ${
-                        isDragging ? "opacity-50" : ""
-                      }`}
+                      className={`cursor-grab rounded-lg border bg-white p-3.5 shadow-sm transition hover:shadow active:cursor-grabbing ${
+                        isSosActive
+                          ? "border-rose-400 ring-2 ring-rose-300/60 hover:border-rose-500"
+                          : "border-gray-200 hover:border-indigo-200"
+                      } ${isDragging ? "opacity-50" : ""}`}
                     >
                       <div className="mb-2 flex items-start justify-between gap-2">
                         <button
@@ -164,6 +191,24 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                         </button>
                         <PriorityBadge priority={task.priority} />
                       </div>
+
+                      {(isSosActive || blocker) && (
+                        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                          {isSosActive && (
+                            <span className="inline-flex items-center rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-300">
+                              🆘 Đang kẹt
+                            </span>
+                          )}
+                          {blocker && (
+                            <span
+                              title={`Chờ: ${blocker.title}`}
+                              className="inline-flex max-w-full items-center truncate rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200"
+                            >
+                              ⛓️ Chờ: {blocker.title}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       <div className="mb-3 space-y-1.5 text-xs text-gray-500">
                         <div className="flex items-center gap-1.5">
@@ -216,21 +261,46 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                         >
                           Trạng thái
                         </label>
-                        <select
-                          id={`status-${task.id}`}
-                          value={task.status}
-                          disabled={updatingId === task.id}
-                          onChange={(e) =>
-                            handleChange(task.id, e.target.value as TaskStatus)
-                          }
-                          className="rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
-                        >
-                          {COLUMNS.map((opt) => (
-                            <option key={opt.status} value={opt.status}>
-                              {opt.title}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex items-center gap-1.5">
+                          {onToggleSos && task.status !== "done" && (
+                            <button
+                              type="button"
+                              disabled={updatingId === task.id}
+                              onClick={() =>
+                                void handleSosToggle(task.id, !task.is_sos)
+                              }
+                              title={
+                                task.is_sos ? "Tắt cờ cầu cứu" : "Bật cờ cầu cứu"
+                              }
+                              aria-pressed={Boolean(task.is_sos)}
+                              aria-label={
+                                task.is_sos ? "Tắt cờ cầu cứu" : "Bật cờ cầu cứu"
+                              }
+                              className={`rounded-md border px-1.5 py-1 text-xs leading-none transition disabled:opacity-50 ${
+                                task.is_sos
+                                  ? "border-rose-300 bg-rose-100 text-rose-700"
+                                  : "border-gray-200 bg-gray-50 text-gray-500 hover:border-rose-200 hover:bg-rose-50"
+                              }`}
+                            >
+                              🆘
+                            </button>
+                          )}
+                          <select
+                            id={`status-${task.id}`}
+                            value={task.status}
+                            disabled={updatingId === task.id}
+                            onChange={(e) =>
+                              handleChange(task.id, e.target.value as TaskStatus)
+                            }
+                            className="rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs font-medium text-gray-700 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
+                          >
+                            {COLUMNS.map((opt) => (
+                              <option key={opt.status} value={opt.status}>
+                                {opt.title}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                     </article>
                   );

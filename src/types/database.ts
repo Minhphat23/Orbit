@@ -16,6 +16,9 @@ export interface UserProfile {
   xp?: number;
   streak_days?: number;
   last_active_date?: string | null;
+  daily_mood?: string;
+  daily_mood_date?: string | null;
+  focus_until?: string | null;
   updated_at: string;
 }
 
@@ -59,6 +62,8 @@ export interface Task {
   priority: TaskPriority;
   assignee_id: string | null;
   due_date: string | null;
+  is_sos?: boolean;
+  blocked_by?: string | null;
   created_at: string;
 }
 
@@ -135,4 +140,38 @@ export interface PeerReviewSummary {
   reviewee_id: string;
   avg_score: number;
   review_count: number;
+}
+
+export interface AvailabilitySlotRow {
+  project_id: string;
+  user_id: string;
+  slots: string[];
+  updated_at: string;
+}
+
+export interface ProjectExpense {
+  id: string;
+  project_id: string;
+  payer_id: string;
+  title: string;
+  amount: number;
+  paid_by_ids: string[];
+  created_at: string;
+}
+
+export interface ProjectKudos {
+  id: string;
+  project_id: string;
+  sender_id: string;
+  receiver_id: string;
+  badge: string;
+  message: string;
+  created_at: string;
+}
+
+export interface AnonymousFeedback {
+  id: string;
+  category: string;
+  content: string;
+  created_at: string;
 }
