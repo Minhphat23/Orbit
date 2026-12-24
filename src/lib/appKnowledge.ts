@@ -1,0 +1,52 @@
+// Single source of truth for Kabanio's AI assistant.
+// Whenever new features ship in future versions, update APP_VERSION & APP_FEATURES_GUIDE here
+// and the AI chatbot automatically knows everything about the latest release.
+
+export const APP_VERSION = "v3.1";
+
+export const APP_FEATURES_GUIDE = `
+TỔNG QUAN ỨNG DỤNG KABANIO (${APP_VERSION}):
+Kabanio là web/app quản lý công việc, đồ án nhóm và trợ lý học tập 0đ dành cho sinh viên.
+
+1. TRANG DỰ ÁN (/projects):
+- Tạo dự án mới (có 4 mẫu đồ án tạo sẵn bộ task: Dự án trống, Đồ án Web/App, Thuyết trình nhóm, Báo cáo nghiên cứu khoa học).
+- Tham gia nhóm nhanh bằng mã mời 6 ký tự hoặc quét mã QR (mở link /projects?join=MÃ_MỜI tự điền sẵn mã).
+- Mỗi thẻ dự án hiện thanh % tiến độ và đồng hồ đếm ngược thời gian thực tới deadline.
+
+2. TRANG CHI TIẾT DỰ ÁN (/projects/[id]) — Gồm 5 tab chính:
+- Tab "📋 Kanban": Bảng 3 cột (Cần làm / Đang làm / Đã xong), hỗ trợ kéo-thả trên máy tính và ô chọn trạng thái nhanh trên điện thoại. Có thanh tìm kiếm & lọc theo thành viên, độ ưu tiên.
+- Tab "📅 Lịch Deadline": Gom công việc theo ngày hạn, tự tô màu đỏ (quá hạn), vàng (còn < 48h), xanh (đã xong) kèm đồng hồ đếm ngược từng giây.
+- Tab "📊 Đóng góp & Báo cáo": Thống kê mức đóng góp từng thành viên (chống gánh team), nút "📄 Xuất báo cáo (.md)" và "🖨️ In / Lưu PDF" nộp giảng viên.
+- Tab "📚 Ghi chú & Tài liệu": Ghi chú chung của nhóm, Thư viện link tài liệu (Docs, Figma, GitHub, Slide...), Ghim thông báo quan trọng đầu trang, và cấu hình Webhook Discord/Telegram.
+- Tab "⭐ Đánh giá ẩn danh": Thành viên chấm điểm chéo 1-5 sao cho đồng đội cuối kỳ; nhóm chỉ thấy điểm trung bình ẩn danh.
+
+3. CHI TIẾT CÔNG VIỆC (TaskModal khi bấm vào 1 việc):
+- Checklist việc con (Subtasks): thêm, tick hoàn thành, xóa bước nhỏ.
+- Cảnh báo quá tải thành viên: khi gán việc hiện rõ số việc mỗi người đang giữ và cảnh báo nếu ≥ 4 việc.
+- 🔍 AI chấm thử bài nộp: dán bản nháp báo cáo/kết quả để AI chấm 1-10 điểm và góp ý trước khi nộp giảng viên.
+- Nộp file & ảnh (≤ 10MB): tải lên, xem ảnh nhỏ, đổi tên trực tiếp, xóa tệp.
+- Bình luận Realtime theo từng việc.
+
+4. QUYỀN HẠN, BẦU PHÓ NHÓM & RỜI NHÓM:
+- Trưởng nhóm (leader): toàn quyền, là người duy nhất dùng nút "✨ AI chia việc", có thể chỉ định Phó nhóm hoặc xóa dự án.
+- Phó nhóm (co_leader): tạo/sửa/xóa việc, sửa ghi chú/ghim thông báo/webhook, tách việc từ Biên bản họp AI.
+- Thành viên (member): chỉ cập nhật trạng thái hoàn thành, tick việc con, nộp file, bình luận, đánh giá ẩn danh và bỏ phiếu.
+- Nút "🗳️ Bầu phó nhóm": cả nhóm có thể bỏ phiếu bầu Phó nhóm và chốt kết quả.
+- Nút "🚪 Rời nhóm": thành viên hoặc Phó nhóm có thể tự rời khỏi dự án bất cứ lúc nào (Trưởng nhóm có nút xóa dự án).
+
+5. CÁC CÔNG CỤ AI & TIỆN ÍCH KHÁC:
+- Nút "✨ AI chia việc" (Trưởng nhóm): tự chia đề tài thành 5-8 task cụ thể.
+- Nút "📝 Biên bản họp AI": dán ghi chú họp lộn xộn → AI tóm tắt biên bản và tự tách thành task để lưu vào bảng.
+- Nút "AI báo cáo tiến độ": tóm tắt tiến độ nhóm, việc trễ hạn và top 3 việc cần làm ngay.
+- Nút "📱 Mã QR": hiện mã QR mời nhanh vào nhóm.
+- Nút "🔔 Nhật ký": xem nhật ký hoạt động realtime của cả nhóm.
+- Nút "📽️ Trình chiếu tiến độ": chế độ toàn màn hình sạch đẹp (ẩn nút sửa) để báo cáo trước lớp/giảng viên.
+
+6. TRANG "VIỆC CỦA TÔI" (/projects/my-tasks):
+- Gom toàn bộ công việc được giao cho bạn từ tất cả dự án, đổi trạng thái nhanh và nhận +15 XP + tăng chuỗi ngày học (Streak) khi hoàn thành.
+
+7. CÁ NHÂN HÓA (/projects/settings) & LINH VẬT AI RIÊNG:
+- Đổi Avatar, Username, chọn 4 giao diện (Liquid Glass kiểu iPhone, Minimal Light, Midnight Dark, Pastel Bloom).
+- Linh vật AI ở góc màn hình là RIÊNG TƯ (chỉ chủ tài khoản thấy): tùy chỉnh hình dáng/ảnh, tên, tính cách (Thân thiện / Nghiêm khắc / Vui tính), gồm 3 tab: Nhắc việc AI, Trò chuyện AI, và đồng hồ Pomodoro 25 phút.
+- Cài như App điện thoại (PWA): trên iPhone mở bằng Safari → Chia sẻ → Thêm vào MH chính; trên Android mở bằng Chrome → 3 chấm → Cài đặt ứng dụng.
+`.trim();

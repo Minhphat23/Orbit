@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ActivityLogDrawer } from "@/components/ActivityLogDrawer";
 import { AiBreakdownModal } from "@/components/AiBreakdownModal";
 import { AiSummaryPanel } from "@/components/AiSummaryPanel";
@@ -25,6 +25,7 @@ import { useTheme } from "@/components/ThemeProvider";
 import { useProjectRealtime } from "@/hooks/useProjectRealtime";
 import { logProjectActivity } from "@/lib/activity";
 import { getDisplayName, getProfilesMap } from "@/lib/profile";
+import { deleteProject, leaveProject } from "@/lib/projects";
 import { supabase } from "@/lib/supabase";
 import { awardUserXp } from "@/lib/v3";
 import {
@@ -45,6 +46,7 @@ function formatDate(dateStr: string | null): string {
 
 function ProjectDetailContent() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const projectId = Array.isArray(params?.id) ? params.id[0] : (params?.id ?? "");
   const { userId, userEmail, profile, refreshProfile } = useTheme();
   const actorName = getDisplayName(profile, userEmail);
@@ -70,6 +72,7 @@ function ProjectDetailContent() {
   const [meetingOpen, setMeetingOpen] = useState(false);
   const [votingOpen, setVotingOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
 
   const fetchProjectData = useCallback(async () => {
@@ -180,6 +183,48 @@ function ProjectDetailContent() {
   const closeModal = () => {
     setModalOpen(false);
     setSelectedTask(null);
+  };
+
+  const handleLeaveOrDelete = async () => {
+    if (!project || !userId) return;
+    if (isLeader) {
+      if (
+        !window.confirm(
+          `Bạn là Trưởng nhóm. Bạn có chắc muốn XÓA vĩnh viễn dự án "${project.name}" cùng toàn bộ công việc không?`
+        )
+      ) {
+        return;
+      }
+      setLeaving(true);
+      try {
+        await deleteProject(project.id);
+        router.push("/projects");
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "Không thể xóa dự án."
+        );
+        setLeaving(false);
+      }
+      return;
+    }
+
+    if (!window.confirm(`Bạn có chắc muốn rời khỏi nhóm "${project.name}"?`)) {
+      return;
+    }
+    setLeaving(true);
+    try {
+      await logProjectActivity(
+        project.id,
+        userId,
+        actorName,
+        "đã rời khỏi nhóm"
+      );
+      await leaveProject(project.id, userId);
+      router.push("/projects");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không thể rời khỏi nhóm.");
+      setLeaving(false);
+    }
   };
 
   const handleSaved = () => {
@@ -364,6 +409,20 @@ function ProjectDetailContent() {
                   className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700"
                 >
                   + Thêm công việc
+                </button>
+              )}
+              {myMembership && (
+                <button
+                  type="button"
+                  disabled={leaving}
+                  onClick={() => void handleLeaveOrDelete()}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  {leaving
+                    ? "Đang xử lý..."
+                    : isLeader
+                      ? "🗑️ Xóa dự án"
+                      : "🚪 Rời nhóm"}
                 </button>
               )}
             </div>

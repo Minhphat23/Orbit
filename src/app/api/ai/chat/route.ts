@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { APP_FEATURES_GUIDE } from "@/lib/appKnowledge";
 import type { MascotTone, Task } from "@/types/database";
 
 type ChatTask = Pick<Task, "title" | "status" | "priority" | "due_date">;
@@ -84,7 +85,8 @@ export async function POST(req: Request) {
     tasks.length > 0
       ? `Danh sách việc chưa xong hiện tại của ${displayName}:\n${JSON.stringify(tasks)}`
       : `${displayName} hiện chưa có việc nào được gán chưa xong.`,
-    "Nếu người dùng hỏi về đồ án, chia lịch học, giải thích khái niệm, hay cách làm việc hiệu quả, hãy hỗ trợ trực tiếp.",
+    "Nếu người dùng hỏi về đồ án, chia lịch học, giải thích khái niệm, cách làm việc hiệu quả, HOẶC hỏi cách dùng bất kỳ tính năng nào trong web Kabanio, hãy hướng dẫn chi tiết, chính xác theo tài liệu ứng dụng dưới đây:",
+    APP_FEATURES_GUIDE,
   ].join("\n");
 
   try {

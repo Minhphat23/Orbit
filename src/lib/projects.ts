@@ -208,3 +208,26 @@ export async function joinProjectByCode(
 
   return typedProject;
 }
+
+export async function leaveProject(
+  projectId: string,
+  userId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from("project_members")
+    .delete()
+    .eq("project_id", projectId)
+    .eq("user_id", userId);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  const { error } = await supabase.from("projects").delete().eq("id", projectId);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+}
