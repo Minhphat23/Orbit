@@ -1,7 +1,7 @@
 "use client";
 
 const DESKTOP_FX_QUERY =
-  "(hover: hover) and (pointer: fine) and (min-width: 1024px) and (prefers-reduced-motion: no-preference)";
+  "(hover: hover) and (min-width: 768px) and (prefers-reduced-motion: no-preference)";
 
 const COLORS = ["#6366f1", "#a855f7", "#38bdf8", "#ec4899", "#10b981", "#f59e0b"];
 
@@ -25,7 +25,7 @@ export function fireConfetti(): void {
   const originX = canvas.width * 0.5;
   const originY = canvas.height * 0.32;
 
-  const particles = Array.from({ length: 42 }, () => {
+  const particles = Array.from({ length: 70 }, () => {
     const angle = Math.random() * Math.PI * 2;
     const speed = 4 + Math.random() * 7;
     return {
