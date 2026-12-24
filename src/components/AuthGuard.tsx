@@ -8,6 +8,16 @@ interface AuthGuardProps {
   children: ReactNode;
 }
 
+function hasOAuthParams(): boolean {
+  if (typeof window === "undefined") return false;
+  const search = new URLSearchParams(window.location.search);
+  return (
+    search.has("code") ||
+    window.location.hash.includes("access_token=") ||
+    window.location.hash.includes("refresh_token=")
+  );
+}
+
 export default function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
   const [checking, setChecking] = useState(true);
@@ -15,8 +25,20 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
   useEffect(() => {
     let active = true;
+    const pendingOAuth = hasOAuthParams();
 
     const checkSession = async () => {
+      // Wait for PKCE code exchange before deciding whether user is logged in
+      const search = new URLSearchParams(window.location.search);
+      const code = search.get("code");
+      if (code) {
+        await supabase.auth.exchangeCodeForSession(code).catch(() => {});
+        search.delete("code");
+        const cleanQuery = search.toString();
+        const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}`;
+        window.history.replaceState({}, "", cleanUrl);
+      }
+
       const {
         data: { session },
       } = await supabase.auth.getSession();
@@ -24,6 +46,10 @@ export default function AuthGuard({ children }: AuthGuardProps) {
       if (!active) return;
 
       if (!session) {
+        // Give implicit hash token a brief moment if present
+        if (pendingOAuth && window.location.hash.includes("access_token=")) {
+          return;
+        }
         setAuthenticated(false);
         setChecking(false);
         router.replace("/login");
@@ -38,16 +64,16 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
 
-      if (!session) {
+      if (session) {
+        setAuthenticated(true);
+        setChecking(false);
+      } else if (event === "SIGNED_OUT") {
         setAuthenticated(false);
         setChecking(false);
         router.replace("/login");
-      } else {
-        setAuthenticated(true);
-        setChecking(false);
       }
     });
 
@@ -59,7 +85,7 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
   if (checking) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
         Đang kiểm tra đăng nhập...
       </div>
     );
