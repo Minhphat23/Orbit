@@ -12,7 +12,19 @@ export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const search = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    return (
+      search.get("auth_error") ||
+      search.get("error_description") ||
+      hash.get("error_description") ||
+      search.get("error") ||
+      hash.get("error") ||
+      null
+    );
+  });
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {

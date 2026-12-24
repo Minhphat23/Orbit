@@ -8,6 +8,18 @@ interface AuthGuardProps {
   children: ReactNode;
 }
 
+function readOAuthErrorFromUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  const search = new URLSearchParams(window.location.search);
+  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  return (
+    search.get("error_description") ||
+    hash.get("error_description") ||
+    search.get("error") ||
+    hash.get("error")
+  );
+}
+
 export default function AuthGuard({ children }: AuthGuardProps) {
   const router = useRouter();
   const [checking, setChecking] = useState(true);
@@ -15,9 +27,8 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
   useEffect(() => {
     let active = true;
+    const oauthError = readOAuthErrorFromUrl();
 
-    // Rely on Supabase's INITIAL_SESSION event, which fires ONLY AFTER
-    // detectSessionInUrl finishes parsing OAuth #access_token or ?code=.
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
@@ -32,7 +43,10 @@ export default function AuthGuard({ children }: AuthGuardProps) {
       if (event === "INITIAL_SESSION" || event === "SIGNED_OUT") {
         setAuthenticated(false);
         setChecking(false);
-        router.replace("/login");
+        const target = oauthError
+          ? `/login?auth_error=${encodeURIComponent(oauthError)}`
+          : "/login";
+        router.replace(target);
       }
     });
 
