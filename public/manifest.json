@@ -1,0 +1,17 @@
+{
+  "name": "Kabanio — Quản lý Đồ án Nhóm",
+  "short_name": "Kabanio",
+  "description": "Quản lý công việc, tiến độ đồ án nhóm, tương tác realtime và trợ lý AI cho sinh viên.",
+  "start_url": "/projects",
+  "display": "standalone",
+  "background_color": "#eef2ff",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
