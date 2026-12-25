@@ -8,7 +8,8 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { getMyProfile } from "@/lib/profile";
+import { getDisplayName, getMyProfile } from "@/lib/profile";
+import { saveRecentAccount } from "@/lib/recentAccounts";
 import { supabase } from "@/lib/supabase";
 import type { OrbitTheme, Profile } from "@/types/orbit";
 
@@ -78,9 +79,23 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
 
-    const loadProfile = async (uid: string) => {
+    const loadProfile = async (
+      uid: string,
+      email: string | null,
+      provider: "google" | "email"
+    ) => {
       const prof = await getMyProfile(uid);
-      if (active) setProfile(prof);
+      if (!active) return;
+      setProfile(prof);
+      if (email) {
+        saveRecentAccount({
+          id: uid,
+          email,
+          username: getDisplayName(prof, email),
+          avatar_url: prof?.avatar_url ?? null,
+          provider,
+        });
+      }
     };
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -90,7 +105,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       setUserEmail(user?.email ?? null);
       setAuthReady(true);
       if (user) {
-        void loadProfile(user.id);
+        const provider =
+          user.app_metadata?.provider === "google" ? "google" : "email";
+        void loadProfile(user.id, user.email ?? null, provider);
       } else {
         setProfile(null);
       }
