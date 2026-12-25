@@ -2,7 +2,7 @@
 // Whenever new features ship in future versions, update APP_VERSION & APP_FEATURES_GUIDE here
 // and the AI chatbot automatically knows everything about the latest release.
 
-export const APP_VERSION = "v5.0";
+export const APP_VERSION = "v6.1 (SuperApp)";
 
 export const APP_FEATURES_GUIDE = `
 TỔNG QUAN ỨNG DỤNG KABANIO (${APP_VERSION}):
@@ -71,4 +71,14 @@ Kabanio là web/app quản lý công việc, đồ án nhóm và trợ lý học
 - Thả cảm xúc (🔥, 👏, ❤️) ngay trên các công việc đã hoàn thành ở cột Đã xong và gợi ý @tag đồng đội trong phần bình luận.
 - Chuông Thông báo toàn cục (🔔) trên Navbar: gom mọi hoạt động mới nhất từ tất cả các dự án vào 1 chỗ duy nhất.
 - Chế độ Soi hướng dẫn (bấm phím "/" hoặc nút "?" trên Navbar): rê chuột/chạm vào bất kỳ nút nào trên web để xem giải thích ngắn gọn (bấm ESC để thoát).
+
+11. SUPERAPP NHẮN TIN KIỂU MESSENGER (/projects/chat — MỤC CHÍNH):
+- Giao diện Messenger 3 cột trên PC / 1 cột trên điện thoại: hỗ trợ chat 1-1 theo email, tạo nhóm chat mới và vào nhóm bằng mã mời 6 ký tự.
+- Tối ưu mượt cho 100-1.000 người: tải 30 tin gần nhất (bấm tải thêm tin cũ), tự nén ảnh gửi chat về ~120KB, 1 kênh Realtime duy nhất hiện trạng thái Online & "Đang nhập...".
+- Tùy biến phòng chat: đổi Avatar nhóm, chọn 6 mẫu ảnh nền khung chat hoặc tự tải ảnh nền riêng, bật Chế độ tự hủy 24h (⏳).
+- Liên kết sâu với Kabanio & AI: nối nhóm chat với dự án Kabanio, bấm 1 click "📋 Giao việc" ngay trên tin nhắn để tạo thẻ Kanban, nút "✨ AI tóm tắt" để tóm gọn đoạn chat bị trôi, và nút "🎵 Tạo nhạc" để AI sáng tác lời & phát giai điệu thực sự từ nội dung đoạn chat (kèm chạy lời Karaoke!).
+
+12. LOCKET KHOẢNH KHẮC (/projects/locket) & BONG BÓNG CHAT NỔI:
+- Locket (/projects/locket): chụp trực tiếp bằng camera điện thoại hoặc chọn ảnh (tự nén nhẹ ~120KB), ghi caption, chọn chia sẻ cho bạn bè/nhóm chat, thả reaction (❤️ 😂 😮 🔥) và trả lời thẳng vào khung chat.
+- Bong bóng chat nổi (🫧): tự động hiện ở góc trái dưới khi bạn đang dùng Kabanio, Locket hoặc Cài đặt (PC & điện thoại) — bấm vào là mở khung chat mini nhắn tin ngay không cần chuyển trang!
 `.trim();

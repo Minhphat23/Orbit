@@ -175,3 +175,46 @@ export interface AnonymousFeedback {
   content: string;
   created_at: string;
 }
+
+export interface Conversation {
+  id: string;
+  name: string;
+  is_group: boolean;
+  avatar_url: string;
+  wallpaper: string;
+  invite_code: string | null;
+  linked_project_id: string | null;
+  created_by: string;
+  last_message_text: string;
+  last_message_at: string;
+  created_at: string;
+}
+
+export interface ConversationMember {
+  conversation_id: string;
+  user_id: string;
+  user_email: string;
+  role: "admin" | "member";
+  joined_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  sender_name: string;
+  content: string;
+  image_url: string;
+  vanish_at: string | null;
+  created_at: string;
+}
+
+export interface LocketPost {
+  id: string;
+  author_id: string;
+  author_name: string;
+  image_url: string;
+  caption: string;
+  conversation_id: string | null;
+  created_at: string;
+}

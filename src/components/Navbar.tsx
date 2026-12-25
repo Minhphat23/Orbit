@@ -50,7 +50,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         {/* Left Brand & Nav */}
         <div className="flex items-center gap-4">
           <Link
-            href="/projects"
+            href="/projects/chat"
             className="flex items-center gap-2 font-bold text-gray-900 transition-colors hover:text-indigo-600"
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white shadow-md shadow-indigo-500/25">
@@ -73,10 +73,22 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <nav className="hidden items-center gap-1 sm:flex">
             <Link
+              href="/projects/chat"
+              className="rounded-lg px-3 py-1.5 text-sm font-semibold text-indigo-700 transition-colors hover:bg-white/60"
+            >
+              💬 Nhắn tin
+            </Link>
+            <Link
+              href="/projects/locket"
+              className="rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/50 hover:text-indigo-600"
+            >
+              📸 Locket
+            </Link>
+            <Link
               href="/projects"
               className="rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/50 hover:text-indigo-600"
             >
-              Dự án
+              📋 Kabanio
             </Link>
             <Link
               href="/projects/my-tasks"

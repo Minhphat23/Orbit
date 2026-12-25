@@ -33,7 +33,7 @@ export default function LoginPage() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session) {
-        router.replace("/projects");
+        router.replace("/projects/chat");
       }
     });
     return () => subscription.unsubscribe();
@@ -124,7 +124,7 @@ export default function LoginPage() {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${window.location.origin}/projects`,
+          redirectTo: `${window.location.origin}/projects/chat`,
         },
       });
       if (error) {
