@@ -6,7 +6,7 @@ on:
       app_url:
         description: "URL Vercel của Orbit"
         required: false
-        default: "https://kabanio-nif2.vercel.app"
+        default: "https://orbit-chat-vn.vercel.app"
   push:
     tags:
       - "v*"

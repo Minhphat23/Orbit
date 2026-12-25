@@ -3,10 +3,10 @@
   "appName": "Orbit",
   "webDir": "capacitor-web",
   "server": {
-    "url": "https://kabanio-nif2.vercel.app",
+    "url": "https://orbit-chat-vn.vercel.app",
     "cleartext": false,
     "allowNavigation": [
-      "kabanio-nif2.vercel.app",
+      "orbit-chat-vn.vercel.app",
       "*.vercel.app",
       "*.supabase.co",
       "accounts.google.com"
