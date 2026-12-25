@@ -1,16 +1,14 @@
 import { supabase } from "@/lib/supabase";
-import type {
-  Conversation,
-  DiscoverableUser,
-  Friendship,
-} from "@/types/database";
+import type { DiscoverableUser, Friendship } from "@/types/orbit";
 
-export async function discoverUsers(query = ""): Promise<DiscoverableUser[]> {
+export async function discoverUsers(
+  query = ""
+): Promise<DiscoverableUser[]> {
   const { data, error } = await supabase.rpc("discover_users", {
-    p_query: query.trim(),
+    search_query: query.trim(),
   });
   if (error) throw new Error(error.message);
-  return (data as DiscoverableUser[] | null) ?? [];
+  return (data ?? []) as DiscoverableUser[];
 }
 
 export async function listMyFriendships(userId: string): Promise<Friendship[]> {
@@ -18,32 +16,42 @@ export async function listMyFriendships(userId: string): Promise<Friendship[]> {
     .from("friendships")
     .select("*")
     .or(`requester_id.eq.${userId},addressee_id.eq.${userId}`)
-    .order("created_at", { ascending: false });
+    .order("updated_at", { ascending: false });
 
   if (error) throw new Error(error.message);
-  return (data as Friendship[] | null) ?? [];
+  return (data ?? []) as Friendship[];
 }
 
 export async function sendFriendRequest(
   requesterId: string,
   addresseeId: string
-): Promise<void> {
-  const { error } = await supabase.from("friendships").insert({
-    requester_id: requesterId,
-    addressee_id: addresseeId,
-    status: "pending",
-  });
-  if (error && error.code !== "23505") {
-    throw new Error(error.message);
-  }
+): Promise<Friendship> {
+  const { data, error } = await supabase
+    .from("friendships")
+    .insert({
+      requester_id: requesterId,
+      addressee_id: addresseeId,
+      status: "pending",
+    })
+    .select("*")
+    .single();
+
+  if (error) throw new Error(error.message);
+  return data as Friendship;
 }
 
-export async function acceptFriendRequest(friendshipId: string): Promise<void> {
-  const { error } = await supabase
+export async function acceptFriendRequest(
+  friendshipId: string
+): Promise<Friendship> {
+  const { data, error } = await supabase
     .from("friendships")
-    .update({ status: "accepted" })
-    .eq("id", friendshipId);
+    .update({ status: "accepted", updated_at: new Date().toISOString() })
+    .eq("id", friendshipId)
+    .select("*")
+    .single();
+
   if (error) throw new Error(error.message);
+  return data as Friendship;
 }
 
 export async function removeFriendship(friendshipId: string): Promise<void> {
@@ -59,7 +67,7 @@ export async function inviteUserToConversation(
   targetUserId: string
 ): Promise<void> {
   const { error } = await supabase.rpc("invite_user_to_conversation", {
-    p_conv_id: conversationId,
+    p_conversation_id: conversationId,
     p_target_user_id: targetUserId,
   });
   if (error) throw new Error(error.message);
@@ -67,10 +75,10 @@ export async function inviteUserToConversation(
 
 export async function startDirectChatById(
   targetUserId: string
-): Promise<Conversation> {
+): Promise<string> {
   const { data, error } = await supabase.rpc("start_direct_chat_by_id", {
-    p_target_user_id: targetUserId,
+    target_user_id: targetUserId,
   });
   if (error) throw new Error(error.message);
-  return data as Conversation;
+  return data as string;
 }

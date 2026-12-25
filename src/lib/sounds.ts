@@ -1,33 +1,23 @@
-"use client";
+const SOUND_MUTE_KEY = "orbit_sound_muted";
 
-const SOUND_STORAGE_KEY = "kabanio-sound-muted";
+let audioCtx: AudioContext | null = null;
 
-let sharedAudioCtx: AudioContext | null = null;
-
-function getAudioContext(): AudioContext | null {
+function getCtx(): AudioContext | null {
   if (typeof window === "undefined") return null;
-  try {
-    if (!sharedAudioCtx) {
-      const Ctx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      if (!Ctx) return null;
-      sharedAudioCtx = new Ctx();
-    }
-    if (sharedAudioCtx.state === "suspended") {
-      void sharedAudioCtx.resume();
-    }
-    return sharedAudioCtx;
-  } catch {
-    return null;
+  if (!audioCtx) {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (Ctor) audioCtx = new Ctor();
   }
+  return audioCtx;
 }
 
 export function isSoundMuted(): boolean {
   if (typeof window === "undefined") return false;
   try {
-    return window.localStorage.getItem(SOUND_STORAGE_KEY) === "1";
+    return localStorage.getItem(SOUND_MUTE_KEY) === "1";
   } catch {
     return false;
   }
@@ -36,60 +26,46 @@ export function isSoundMuted(): boolean {
 export function setSoundMuted(muted: boolean): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(SOUND_STORAGE_KEY, muted ? "1" : "0");
+    localStorage.setItem(SOUND_MUTE_KEY, muted ? "1" : "0");
   } catch {
-    // ignore
+    // ignore storage errors
   }
 }
 
-function playTone(
-  freq: number,
-  durationSec: number,
-  type: OscillatorType = "sine",
-  volume = 0.08,
-  delaySec = 0
-): void {
+function playTone(freq: number, durationMs: number, volume = 0.04): void {
   if (isSoundMuted()) return;
-  const ctx = getAudioContext();
+  const ctx = getCtx();
   if (!ctx) return;
-
-  const start = ctx.currentTime + delaySec;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-
-  osc.type = type;
-  osc.frequency.setValueAtTime(freq, start);
-
-  gain.gain.setValueAtTime(0.0001, start);
-  gain.gain.exponentialRampToValueAtTime(volume, start + 0.015);
-  gain.gain.exponentialRampToValueAtTime(0.0001, start + durationSec);
-
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-
-  osc.start(start);
-  osc.stop(start + durationSec + 0.02);
+  try {
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, ctx.currentTime);
+    gain.gain.setValueAtTime(volume, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(
+      0.001,
+      ctx.currentTime + durationMs / 1000
+    );
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + durationMs / 1000);
+  } catch {
+    // ignore Web Audio restriction
+  }
 }
 
-/** Subtle crisp tap sound on tab / button interactions */
-export function playClick(): void {
-  playTone(620, 0.055, "sine", 0.045);
+export function playSendSound(): void {
+  playTone(620, 75, 0.035);
 }
 
-/** Pleasant ascending chime when completing a task or sending kudos */
-export function playSuccess(): void {
-  playTone(587.33, 0.14, "sine", 0.075, 0); // D5
-  playTone(880, 0.22, "sine", 0.08, 0.09); // A5
+export function playReceiveSound(): void {
+  playTone(780, 95, 0.04);
 }
 
-/** Warm resonant bell when Pomodoro finishes */
-export function playBell(): void {
-  playTone(783.99, 0.45, "triangle", 0.11, 0); // G5
-  playTone(1046.5, 0.65, "sine", 0.09, 0.16); // C6
-}
-
-/** Gentle alert when SOS flag is toggled on */
-export function playAlert(): void {
-  playTone(520, 0.12, "triangle", 0.08, 0);
-  playTone(440, 0.18, "triangle", 0.08, 0.13);
+export function playClickSound(): void {
+  playTone(500, 45, 0.025);
 }

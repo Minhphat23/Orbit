@@ -5,161 +5,126 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from "react";
-import {
-  DEFAULT_PREFS,
-  getMyProfileAndPrefs,
-  saveMyPreferences,
-} from "@/lib/profile";
-import { isSupabaseConfigured, supabase } from "@/lib/supabase";
-import type {
-  ThemeId,
-  UserPreferences,
-  UserProfile,
-} from "@/types/database";
+import { getMyProfile } from "@/lib/profile";
+import { supabase } from "@/lib/supabase";
+import type { OrbitTheme, Profile } from "@/types/orbit";
 
-const THEME_STORAGE_KEY = "studyflow-theme";
-const VALID_THEMES: ThemeId[] = [
-  "liquid-glass",
-  "minimal-light",
-  "midnight-dark",
-  "pastel-bloom",
-];
-
-interface ThemeContextValue {
+interface OrbitContextValue {
+  theme: OrbitTheme;
+  setTheme: (next: OrbitTheme) => void;
+  toggleTheme: () => void;
   userId: string | null;
   userEmail: string | null;
-  theme: ThemeId;
-  profile: UserProfile | null;
-  prefs: UserPreferences | null;
-  setTheme: (next: ThemeId) => Promise<void>;
-  setProfile: React.Dispatch<React.SetStateAction<UserProfile | null>>;
-  setPrefs: React.Dispatch<React.SetStateAction<UserPreferences | null>>;
-  refreshProfile: () => Promise<void>;
+  profile: Profile | null;
+  setProfile: React.Dispatch<React.SetStateAction<Profile | null>>;
+  authReady: boolean;
 }
 
-const ThemeContext = createContext<ThemeContextValue | null>(null);
+const OrbitContext = createContext<OrbitContextValue | null>(null);
 
-function applyThemeToDom(theme: ThemeId) {
-  if (typeof document !== "undefined") {
-    document.documentElement.setAttribute("data-theme", theme);
-  }
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore storage quota / privacy mode errors
-    }
+function readInitialTheme(): OrbitTheme {
+  if (typeof window === "undefined") return "light";
+  try {
+    return localStorage.getItem("orbit_theme") === "dark" ? "dark" : "light";
+  } catch {
+    return "light";
   }
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [theme, setThemeState] = useState<OrbitTheme>("light");
   const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [theme, setThemeState] = useState<ThemeId>(() => {
-    if (typeof window === "undefined") return DEFAULT_PREFS.theme;
-    try {
-      const saved = window.localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
-      return saved && VALID_THEMES.includes(saved) ? saved : DEFAULT_PREFS.theme;
-    } catch {
-      return DEFAULT_PREFS.theme;
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  const setTheme = useCallback((next: OrbitTheme) => {
+    setThemeState(next);
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute("data-theme", next);
     }
-  });
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [prefs, setPrefs] = useState<UserPreferences | null>(null);
+    try {
+      localStorage.setItem("orbit_theme", next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
-  useEffect(() => {
-    applyThemeToDom(theme);
-  }, [theme]);
-
-  const loadForUser = useCallback(
-    async (uid: string | null, email: string | null) => {
-      setUserId(uid);
-      setUserEmail(email);
-      if (!uid || !isSupabaseConfigured) {
-        setProfile(null);
-        setPrefs(null);
-        return;
+  const toggleTheme = useCallback(() => {
+    setThemeState((prev) => {
+      const next: OrbitTheme = prev === "dark" ? "light" : "dark";
+      if (typeof document !== "undefined") {
+        document.documentElement.setAttribute("data-theme", next);
       }
       try {
-        const res = await getMyProfileAndPrefs(uid, email);
-        setProfile(res.profile);
-        setPrefs(res.prefs);
-        setThemeState(res.prefs.theme);
-        applyThemeToDom(res.prefs.theme);
+        localStorage.setItem("orbit_theme", next);
       } catch {
-        // Keep local theme if v2_wave_a.sql hasn't been run yet
+        // ignore
       }
-    },
-    []
-  );
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    const saved = readInitialTheme();
+    document.documentElement.setAttribute("data-theme", saved);
+    const id = requestAnimationFrame(() => setThemeState(saved));
+    return () => cancelAnimationFrame(id);
+  }, []);
 
-    supabase.auth.getSession().then(({ data }) => {
-      const u = data.session?.user ?? null;
-      void loadForUser(u?.id ?? null, u?.email ?? null);
-    });
+  useEffect(() => {
+    let active = true;
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      const u = session?.user ?? null;
-      void loadForUser(u?.id ?? null, u?.email ?? null);
-    });
+    const loadProfile = async (uid: string) => {
+      const prof = await getMyProfile(uid);
+      if (active) setProfile(prof);
+    };
 
-    return () => subscription.unsubscribe();
-  }, [loadForUser]);
-
-  const setTheme = useCallback(
-    async (next: ThemeId) => {
-      setThemeState(next);
-      applyThemeToDom(next);
-      setPrefs((prev) => (prev ? { ...prev, theme: next } : prev));
-      if (userId && isSupabaseConfigured) {
-        try {
-          const updated = await saveMyPreferences(userId, {
-            ...(prefs ?? DEFAULT_PREFS),
-            theme: next,
-          });
-          setPrefs(updated);
-        } catch {
-          // Local theme still applies immediately even before SQL migration
-        }
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      const user = session?.user ?? null;
+      setUserId(user?.id ?? null);
+      setUserEmail(user?.email ?? null);
+      setAuthReady(true);
+      if (user) {
+        void loadProfile(user.id);
+      } else {
+        setProfile(null);
       }
-    },
-    [prefs, userId]
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  const value = useMemo<OrbitContextValue>(
+    () => ({
+      theme,
+      setTheme,
+      toggleTheme,
+      userId,
+      userEmail,
+      profile,
+      setProfile,
+      authReady,
+    }),
+    [theme, setTheme, toggleTheme, userId, userEmail, profile, authReady]
   );
 
-  const refreshProfile = useCallback(async () => {
-    await loadForUser(userId, userEmail);
-  }, [loadForUser, userEmail, userId]);
-
   return (
-    <ThemeContext.Provider
-      value={{
-        userId,
-        userEmail,
-        theme,
-        profile,
-        prefs,
-        setTheme,
-        setProfile,
-        setPrefs,
-        refreshProfile,
-      }}
-    >
-      {children}
-    </ThemeContext.Provider>
+    <OrbitContext.Provider value={value}>{children}</OrbitContext.Provider>
   );
 }
 
-export function useTheme() {
-  const ctx = useContext(ThemeContext);
+export function useOrbit(): OrbitContextValue {
+  const ctx = useContext(OrbitContext);
   if (!ctx) {
-    throw new Error("useTheme must be used inside ThemeProvider");
+    throw new Error("useOrbit must be used inside ThemeProvider");
   }
   return ctx;
 }

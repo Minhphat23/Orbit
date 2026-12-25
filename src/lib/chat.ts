@@ -1,174 +1,162 @@
-import { generateInviteCode } from "@/lib/projects";
 import { supabase } from "@/lib/supabase";
 import type {
-  ChatMessage,
   Conversation,
   ConversationMember,
-} from "@/types/database";
+  ConversationWithDetails,
+  Message,
+  MessageReaction,
+} from "@/types/orbit";
 
-export interface ChatWallpaperPreset {
+export interface ChatThemePreset {
   id: string;
   label: string;
   css: string;
 }
 
-export const CHAT_WALLPAPERS: ChatWallpaperPreset[] = [
-  { id: "default", label: "Kính mờ", css: "transparent" },
+export const ORBIT_CHAT_THEMES: ChatThemePreset[] = [
+  { id: "porcelain", label: "Sứ trắng mặc định", css: "" },
   {
-    id: "sunset",
-    label: "Hoàng hôn",
-    css: "linear-gradient(135deg, rgba(251,146,60,0.22) 0%, rgba(236,72,153,0.22) 55%, rgba(139,92,246,0.25) 100%)",
+    id: "delft-mist",
+    label: "Men xanh Delft nhẹ",
+    css: "linear-gradient(180deg, rgba(10,73,181,0.05) 0%, rgba(239,244,249,0.55) 100%)",
   },
   {
-    id: "ocean",
-    label: "Biển xanh",
-    css: "linear-gradient(135deg, rgba(14,165,233,0.22) 0%, rgba(59,130,246,0.22) 50%, rgba(99,102,241,0.24) 100%)",
+    id: "cobalt-horizon",
+    label: "Chân trời Cobalt",
+    css: "linear-gradient(135deg, rgba(10,73,181,0.09) 0%, rgba(92,124,153,0.08) 100%)",
   },
   {
-    id: "sakura",
-    label: "Sakura",
-    css: "linear-gradient(135deg, rgba(251,207,232,0.45) 0%, rgba(254,240,138,0.28) 55%, rgba(221,214,254,0.4) 100%)",
+    id: "glacier-silk",
+    label: "Lụa băng tinh khiết",
+    css: "radial-gradient(circle at top right, rgba(43,108,230,0.08), transparent 60%)",
   },
   {
-    id: "aurora",
-    label: "Cực quang",
-    css: "linear-gradient(135deg, rgba(16,185,129,0.22) 0%, rgba(6,182,212,0.24) 55%, rgba(99,102,241,0.24) 100%)",
-  },
-  {
-    id: "midnight",
-    label: "Đêm sao",
-    css: "radial-gradient(circle at 20% 20%, rgba(99,102,241,0.3), transparent 45%), linear-gradient(160deg, rgba(15,23,42,0.88), rgba(30,27,75,0.88))",
+    id: "midnight-porcelain",
+    label: "Đêm sứ sâu",
+    css: "linear-gradient(180deg, rgba(11,19,32,0.92) 0%, rgba(18,29,48,0.96) 100%)",
   },
 ];
 
-export function getWallpaperStyle(wallpaper: string): React.CSSProperties {
-  if (!wallpaper || wallpaper === "default") return {};
-  if (wallpaper.startsWith("http://") || wallpaper.startsWith("https://")) {
+export const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
+
+export function getChatBackgroundStyle(
+  themeBg?: string | null
+): React.CSSProperties {
+  if (!themeBg) return {};
+  if (themeBg.startsWith("http://") || themeBg.startsWith("https://")) {
     return {
-      backgroundImage: `linear-gradient(rgba(255,255,255,0.18), rgba(255,255,255,0.18)), url(${wallpaper})`,
+      backgroundImage: `url(${themeBg})`,
       backgroundSize: "cover",
       backgroundPosition: "center",
     };
   }
-  const preset = CHAT_WALLPAPERS.find((w) => w.id === wallpaper);
-  if (preset && preset.css !== "transparent") {
-    return { background: preset.css };
+  const preset = ORBIT_CHAT_THEMES.find((t) => t.id === themeBg);
+  if (preset && preset.css) {
+    return { backgroundImage: preset.css };
   }
   return {};
 }
 
-export interface ConversationWithMembers extends Conversation {
-  members: ConversationMember[];
-}
-
 export async function listMyConversations(
   userId: string
-): Promise<ConversationWithMembers[]> {
-  const { data: myRows, error: myErr } = await supabase
+): Promise<ConversationWithDetails[]> {
+  const { data: myMemberships, error: memErr } = await supabase
     .from("conversation_members")
     .select("conversation_id")
     .eq("user_id", userId);
 
-  if (myErr) throw new Error(myErr.message);
-  const convIds = (myRows ?? []).map((r) => r.conversation_id as string);
+  if (memErr) throw new Error(memErr.message);
+  const convIds = (myMemberships ?? []).map((m) => m.conversation_id as string);
   if (convIds.length === 0) return [];
 
-  const [{ data: convs, error: cErr }, { data: allMembers, error: mErr }] =
+  const [{ data: convs, error: convErr }, { data: allMembers, error: allMemErr }] =
     await Promise.all([
       supabase
         .from("conversations")
         .select("*")
         .in("id", convIds)
-        .order("last_message_at", { ascending: false }),
+        .order("updated_at", { ascending: false }),
       supabase
         .from("conversation_members")
-        .select("*")
+        .select("conversation_id, user_id, role, last_read_at, joined_at")
         .in("conversation_id", convIds),
     ]);
 
-  if (cErr) throw new Error(cErr.message);
-  if (mErr) throw new Error(mErr.message);
+  if (convErr) throw new Error(convErr.message);
+  if (allMemErr) throw new Error(allMemErr.message);
 
-  const membersByConv = new Map<string, ConversationMember[]>();
-  for (const m of (allMembers as ConversationMember[] | null) ?? []) {
-    const list = membersByConv.get(m.conversation_id) ?? [];
-    list.push(m);
-    membersByConv.set(m.conversation_id, list);
+  const memberIds = Array.from(
+    new Set((allMembers ?? []).map((m) => m.user_id as string))
+  );
+  const { data: profiles } = memberIds.length
+    ? await supabase
+        .from("profiles")
+        .select("id, username, avatar_url")
+        .in("id", memberIds)
+    : { data: [] };
+
+  const profileMap = new Map<
+    string,
+    { username: string | null; avatar_url: string | null }
+  >();
+  for (const p of profiles ?? []) {
+    profileMap.set(p.id as string, {
+      username: (p.username as string | null) ?? null,
+      avatar_url: (p.avatar_url as string | null) ?? null,
+    });
   }
 
-  return ((convs as Conversation[] | null) ?? []).map((c) => ({
+  // Fetch latest messages across conversations in a single query
+  const { data: recentMsgs } = await supabase
+    .from("messages")
+    .select("*")
+    .in("conversation_id", convIds)
+    .order("created_at", { ascending: false })
+    .limit(Math.max(50, convIds.length * 4));
+
+  const lastMsgMap = new Map<string, Message>();
+  for (const msg of (recentMsgs ?? []) as Message[]) {
+    if (!lastMsgMap.has(msg.conversation_id)) {
+      lastMsgMap.set(msg.conversation_id, msg);
+    }
+  }
+
+  const membersByConv = new Map<string, ConversationMember[]>();
+  for (const raw of allMembers ?? []) {
+    const cid = raw.conversation_id as string;
+    const uid = raw.user_id as string;
+    const prof = profileMap.get(uid);
+    const list = membersByConv.get(cid) ?? [];
+    list.push({
+      conversation_id: cid,
+      user_id: uid,
+      role: (raw.role as "admin" | "member") ?? "member",
+      last_read_at: raw.last_read_at as string,
+      joined_at: raw.joined_at as string,
+      username: prof?.username ?? null,
+      avatar_url: prof?.avatar_url ?? null,
+    });
+    membersByConv.set(cid, list);
+  }
+
+  return ((convs ?? []) as Conversation[]).map((c) => ({
     ...c,
     members: membersByConv.get(c.id) ?? [],
+    last_message: lastMsgMap.get(c.id) ?? null,
   }));
 }
 
-export async function createGroupConversation(input: {
-  name: string;
-  userId: string;
-  userEmail: string;
-  linkedProjectId?: string | null;
-}): Promise<Conversation> {
-  const name = input.name.trim();
-  if (!name) throw new Error("Tên nhóm chat không được để trống.");
-
-  const inviteCode = generateInviteCode(6);
-  const { data, error } = await supabase
-    .from("conversations")
-    .insert({
-      name,
-      is_group: true,
-      invite_code: inviteCode,
-      linked_project_id: input.linkedProjectId || null,
-      created_by: input.userId,
-    })
-    .select("*")
-    .single();
-
-  if (error) throw new Error(error.message);
-  const conv = data as Conversation;
-
-  const { error: memErr } = await supabase.from("conversation_members").insert({
-    conversation_id: conv.id,
-    user_id: input.userId,
-    user_email: input.userEmail,
-    role: "admin",
-  });
-
-  if (memErr) throw new Error(memErr.message);
-  return conv;
-}
-
-export async function startDirectChatByEmail(
-  targetEmail: string
-): Promise<Conversation> {
-  const { data, error } = await supabase.rpc("start_direct_chat", {
-    p_target_email: targetEmail.trim(),
-  });
-  if (error) throw new Error(error.message);
-  return data as Conversation;
-}
-
-export async function joinGroupConversationByCode(
-  inviteCode: string
-): Promise<Conversation> {
-  const { data, error } = await supabase.rpc("join_conversation_by_code", {
-    p_invite_code: inviteCode.trim().toUpperCase(),
-  });
-  if (error) throw new Error(error.message);
-  return data as Conversation;
-}
-
-export async function listMessages(
+export async function fetchMessages(
   conversationId: string,
   options?: { limit?: number; before?: string }
-): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
-  const limit = options?.limit ?? 30;
+): Promise<Message[]> {
+  const limit = options?.limit ?? 35;
   let query = supabase
     .from("messages")
     .select("*")
     .eq("conversation_id", conversationId)
     .order("created_at", { ascending: false })
-    .limit(limit + 1);
+    .limit(limit);
 
   if (options?.before) {
     query = query.lt("created_at", options.before);
@@ -177,68 +165,163 @@ export async function listMessages(
   const { data, error } = await query;
   if (error) throw new Error(error.message);
 
-  const rows = (data as ChatMessage[] | null) ?? [];
-  const hasMore = rows.length > limit;
-  const sliced = hasMore ? rows.slice(0, limit) : rows;
-  return { messages: sliced.reverse(), hasMore };
+  const msgs = ((data ?? []) as Message[]).reverse();
+  if (msgs.length === 0) return [];
+
+  const msgIds = msgs.map((m) => m.id);
+  const { data: reactions } = await supabase
+    .from("message_reactions")
+    .select("*")
+    .in("message_id", msgIds);
+
+  const reactMap = new Map<string, MessageReaction[]>();
+  for (const r of (reactions ?? []) as MessageReaction[]) {
+    const list = reactMap.get(r.message_id) ?? [];
+    list.push(r);
+    reactMap.set(r.message_id, list);
+  }
+
+  return msgs.map((m) => ({
+    ...m,
+    reactions: reactMap.get(m.id) ?? [],
+  }));
 }
 
-export async function sendMessage(input: {
+export async function sendMessage(params: {
   conversationId: string;
   senderId: string;
-  senderName: string;
-  content?: string;
-  imageUrl?: string;
-  audioUrl?: string;
-  vanishMinutes?: number | null;
-}): Promise<ChatMessage> {
-  const content = input.content?.trim() ?? "";
-  const imageUrl = input.imageUrl?.trim() ?? "";
-  const audioUrl = input.audioUrl?.trim() ?? "";
-  if (!content && !imageUrl && !audioUrl) {
-    throw new Error("Nhập tin nhắn, chọn ảnh hoặc ghi âm trước khi gửi.");
-  }
-
-  const vanishAt =
-    input.vanishMinutes && input.vanishMinutes > 0
-      ? new Date(Date.now() + input.vanishMinutes * 60 * 1000).toISOString()
+  content?: string | null;
+  imageUrl?: string | null;
+  audioUrl?: string | null;
+  replyToId?: string | null;
+  disappearMinutes?: number | null;
+}): Promise<Message> {
+  const expiresAt =
+    params.disappearMinutes && params.disappearMinutes > 0
+      ? new Date(Date.now() + params.disappearMinutes * 60_000).toISOString()
       : null;
-
-  const payload: Record<string, unknown> = {
-    conversation_id: input.conversationId,
-    sender_id: input.senderId,
-    sender_name: input.senderName.trim() || "Thành viên",
-    content,
-    image_url: imageUrl,
-    vanish_at: vanishAt,
-  };
-  if (audioUrl) {
-    payload.audio_url = audioUrl;
-  }
 
   const { data, error } = await supabase
     .from("messages")
-    .insert(payload)
+    .insert({
+      conversation_id: params.conversationId,
+      sender_id: params.senderId,
+      content: params.content?.trim() || null,
+      image_url: params.imageUrl || null,
+      audio_url: params.audioUrl || null,
+      reply_to_id: params.replyToId || null,
+      expires_at: expiresAt,
+    })
     .select("*")
     .single();
 
-  if (error) throw new Error(error.message);
-  return data as ChatMessage;
+  if (error) throw new Error(`Gửi tin nhắn thất bại: ${error.message}`);
+
+  await supabase
+    .from("conversations")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", params.conversationId);
+
+  return { ...(data as Message), reactions: [] };
 }
 
-export async function updateConversationMeta(
+export async function toggleReaction(
+  messageId: string,
+  userId: string,
+  emoji: string,
+  existing?: MessageReaction[]
+): Promise<void> {
+  const mine = (existing ?? []).find(
+    (r) => r.user_id === userId && r.emoji === emoji
+  );
+  if (mine) {
+    const { error } = await supabase
+      .from("message_reactions")
+      .delete()
+      .eq("id", mine.id);
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await supabase
+      .from("message_reactions")
+      .insert({ message_id: messageId, user_id: userId, emoji });
+    if (error) throw new Error(error.message);
+  }
+}
+
+export async function startDirectChat(targetEmail: string): Promise<string> {
+  const { data, error } = await supabase.rpc("start_direct_chat", {
+    target_email: targetEmail.trim().toLowerCase(),
+  });
+  if (error) throw new Error(error.message);
+  return data as string;
+}
+
+export async function createGroupChat(
+  groupName: string,
+  memberEmails: string[] = []
+): Promise<string> {
+  const { data, error } = await supabase.rpc("create_group_chat", {
+    group_name: groupName.trim(),
+    member_emails: memberEmails.map((e) => e.trim().toLowerCase()).filter(Boolean),
+  });
+  if (error) throw new Error(error.message);
+  return data as string;
+}
+
+export async function updateConversation(
   conversationId: string,
-  updates: Partial<
-    Pick<Conversation, "name" | "avatar_url" | "wallpaper" | "linked_project_id">
-  >
+  updates: { name?: string | null; avatar_url?: string | null; theme_bg?: string | null }
 ): Promise<Conversation> {
   const { data, error } = await supabase
     .from("conversations")
-    .update(updates)
+    .update({ ...updates, updated_at: new Date().toISOString() })
     .eq("id", conversationId)
     .select("*")
     .single();
 
   if (error) throw new Error(error.message);
   return data as Conversation;
+}
+
+export async function leaveConversation(
+  conversationId: string,
+  userId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from("conversation_members")
+    .delete()
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId);
+  if (error) throw new Error(error.message);
+}
+
+export async function markConversationRead(
+  conversationId: string,
+  userId: string
+): Promise<void> {
+  await supabase
+    .from("conversation_members")
+    .update({ last_read_at: new Date().toISOString() })
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId);
+}
+
+export function getConversationTitle(
+  conv: ConversationWithDetails,
+  myUserId: string
+): string {
+  if (conv.is_group) return conv.name?.trim() || "Nhóm Orbit";
+  const other = conv.members.find((m) => m.user_id !== myUserId);
+  if (other?.username?.trim()) return other.username.trim();
+  if (other?.email) return other.email.split("@")[0];
+  return conv.name?.trim() || "Cuộc trò chuyện";
+}
+
+export function getConversationAvatar(
+  conv: ConversationWithDetails,
+  myUserId: string
+): string | null {
+  if (conv.is_group) return conv.avatar_url;
+  const other = conv.members.find((m) => m.user_id !== myUserId);
+  return other?.avatar_url ?? conv.avatar_url ?? null;
 }

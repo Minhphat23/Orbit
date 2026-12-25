@@ -1,11 +1,11 @@
 {
-  "name": "Kabanio — Quản lý Đồ án Nhóm",
-  "short_name": "Kabanio",
-  "description": "Quản lý công việc, tiến độ đồ án nhóm, tương tác realtime và trợ lý AI cho sinh viên.",
-  "start_url": "/projects",
+  "name": "Orbit — Nhắn tin & Liên lạc",
+  "short_name": "Orbit",
+  "description": "Ứng dụng nhắn tin hiện đại với bảng màu Porcelain & Cobalt và trợ lý AI tích hợp.",
+  "start_url": "/chat",
   "display": "standalone",
-  "background_color": "#eef2ff",
-  "theme_color": "#4f46e5",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0A49B5",
   "icons": [
     {
       "src": "/icon.svg",

@@ -1,12 +1,13 @@
 {
-  "appId": "app.kabanio.superapp",
-  "appName": "Kabanio",
+  "appId": "app.orbit.messenger",
+  "appName": "Orbit",
   "webDir": "capacitor-web",
   "server": {
     "url": "https://kabanio-nif2.vercel.app",
     "cleartext": false,
     "allowNavigation": [
       "kabanio-nif2.vercel.app",
+      "*.vercel.app",
       "*.supabase.co",
       "accounts.google.com"
     ]

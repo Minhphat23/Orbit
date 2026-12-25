@@ -1,31 +1,29 @@
-"use client";
-
 import { supabase } from "@/lib/supabase";
 
-export async function postAiJson<T>(url: string, body: unknown): Promise<T> {
+export async function callOrbitAi<T>(
+  endpoint: string,
+  body: Record<string, unknown>
+): Promise<T> {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
+  if (!token) {
+    throw new Error("Bạn cần đăng nhập để sử dụng Orbit AI.");
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(endpoint, {
     method: "POST",
-    headers,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
     body: JSON.stringify(body),
   });
 
-  const payload = (await res.json().catch(() => ({}))) as T & {
-    error?: string;
-  };
-
+  const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(payload.error || "Không thể kết nối tới trợ lý AI.");
+    throw new Error(
+      (json as { error?: string }).error || "Orbit AI tạm thời bận, thử lại sau."
+    );
   }
-
-  return payload;
+  return json as T;
 }

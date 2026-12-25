@@ -1,308 +1,264 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
-import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import React, { Suspense, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { OrbitLogo } from "@/components/OrbitLogo";
+import { useOrbit } from "@/components/ThemeProvider";
+import { supabase } from "@/lib/supabase";
 
-type AuthMode = "login" | "register";
-
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
-  const [mode, setMode] = useState<AuthMode>("login");
+  const searchParams = useSearchParams();
+  const { authReady, userId, theme, toggleTheme } = useOrbit();
+
+  const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    const search = new URLSearchParams(window.location.search);
-    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    return (
-      search.get("auth_error") ||
-      search.get("error_description") ||
-      hash.get("error_description") ||
-      search.get("error") ||
-      hash.get("error") ||
-      null
-    );
-  });
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [message, setMessage] = useState<{
+    type: "error" | "info";
+    text: string;
+  } | null>(null);
+
+  const urlError =
+    searchParams.get("error_description") || searchParams.get("error");
 
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session) {
-        router.replace("/projects/chat");
-      }
-    });
-    return () => subscription.unsubscribe();
-  }, [router]);
+    if (authReady && userId) {
+      router.replace("/chat");
+    }
+  }, [authReady, userId, router]);
 
-  const handleModeChange = (nextMode: AuthMode) => {
-    setMode(nextMode);
-    setErrorMsg(null);
-    setSuccessMsg(null);
+  const handleGoogleSignIn = async () => {
+    setGoogleLoading(true);
+    setMessage(null);
+    const redirectTo =
+      typeof window !== "undefined" ? `${window.location.origin}/chat` : undefined;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo },
+    });
+    if (error) {
+      setMessage({ type: "error", text: error.message });
+      setGoogleLoading(false);
+    }
   };
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    if (!isSupabaseConfigured) {
-      setErrorMsg(
-        "Chưa cấu hình Supabase. Vui lòng thiết lập biến môi trường trong .env.local."
-      );
-      return;
-    }
-
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      setErrorMsg("Vui lòng nhập email.");
-      return;
-    }
-
-    if (password.length < 6) {
-      setErrorMsg("Mật khẩu phải có ít nhất 6 ký tự.");
-      return;
-    }
-
+    if (!email.trim() || !password) return;
     setLoading(true);
+    setMessage(null);
+
     try {
-      if (mode === "login") {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: trimmedEmail,
+      if (mode === "signin") {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
           password,
         });
-
-        if (error) {
-          setErrorMsg(error.message);
-          return;
-        }
-
-        if (data.session) {
-          router.push("/projects");
-          router.refresh();
-        }
+        if (error) throw error;
+        router.replace("/chat");
       } else {
-        const { data, error } = await supabase.auth.signUp({
-          email: trimmedEmail,
+        const { error } = await supabase.auth.signUp({
+          email: email.trim(),
           password,
         });
-
-        if (error) {
-          setErrorMsg(error.message);
-          return;
-        }
-
-        if (data.session) {
-          router.push("/projects");
-          router.refresh();
-        } else {
-          setSuccessMsg(
-            "Đăng ký thành công! Vui lòng kiểm tra email để xác nhận tài khoản trước khi đăng nhập."
-          );
-        }
+        if (error) throw error;
+        setMessage({
+          type: "info",
+          text: "Đăng ký thành công! Kiểm tra email để xác nhận hoặc đăng nhập ngay.",
+        });
+        setMode("signin");
       }
-    } catch {
-      setErrorMsg("Đã xảy ra lỗi kết nối. Vui lòng thử lại.");
+    } catch (err) {
+      setMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Đăng nhập thất bại.",
+      });
     } finally {
       setLoading(false);
     }
   };
 
-  const handleGoogleLogin = async () => {
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    if (!isSupabaseConfigured) {
-      setErrorMsg("Chưa cấu hình biến môi trường Supabase.");
-      return;
-    }
-    setLoading(true);
-    try {
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: `${window.location.origin}/projects/chat`,
-        },
-      });
-      if (error) {
-        setErrorMsg(error.message);
-        setLoading(false);
-      }
-    } catch {
-      setErrorMsg("Không thể kết nối đăng nhập Google. Vui lòng thử lại.");
-      setLoading(false);
-    }
-  };
-
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12 text-slate-900">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="mb-6 text-center">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Kabanio
-          </h1>
-          <p className="mt-1 text-sm text-slate-500">
-            {mode === "login"
-              ? "Đăng nhập để quản lý dự án và công việc nhóm"
-              : "Tạo tài khoản mới để bắt đầu"}
-          </p>
+    <main className="flex min-h-screen flex-col items-center justify-center bg-page px-4 py-10 text-ink">
+      <div className="w-full max-w-sm rounded-3xl border border-line bg-surface p-6 sm:p-8">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <OrbitLogo size={36} />
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-ink">
+                Orbit
+              </h1>
+              <p className="text-xs text-muted">Nhắn tin &amp; Liên lạc</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="rounded-full border border-line bg-page px-2.5 py-1 text-xs font-medium text-muted transition hover:text-ink"
+          >
+            {theme === "dark" ? "Sáng" : "Tối"}
+          </button>
         </div>
 
-        {!isSupabaseConfigured && (
+        <button
+          type="button"
+          onClick={handleGoogleSignIn}
+          disabled={googleLoading}
+          className="mt-6 flex w-full items-center justify-center gap-2.5 rounded-full border border-line bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition hover:border-cobalt/50 hover:bg-page disabled:opacity-60"
+        >
+          <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="#4285F4"
+              d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+            />
+            <path
+              fill="#34A853"
+              d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 000 10.76l3.98-3.09z"
+            />
+            <path
+              fill="#EA4335"
+              d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+            />
+          </svg>
+          {googleLoading ? "Đang chuyển tới Google..." : "Tiếp tục với Google"}
+        </button>
+
+        <div className="my-5 flex items-center gap-3">
+          <div className="h-px flex-1 bg-line" />
+          <span className="text-[11px] font-medium text-muted">hoặc email</span>
+          <div className="h-px flex-1 bg-line" />
+        </div>
+
+        {(message || urlError) && (
           <div
             role="alert"
-            className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+            className="mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
+            style={
+              message?.type === "info"
+                ? {
+                    borderColor: "var(--border)",
+                    backgroundColor: "var(--accent-tint)",
+                    color: "var(--accent)",
+                  }
+                : {
+                    borderColor: "var(--danger)",
+                    backgroundColor: "var(--danger-bg)",
+                    color: "var(--danger)",
+                  }
+            }
           >
-            <p className="font-medium">Chưa cấu hình Supabase</p>
-            <p className="mt-1 text-xs text-amber-700">
-              Hãy thêm{" "}
-              <code className="rounded bg-amber-100 px-1 py-0.5 font-mono">
-                NEXT_PUBLIC_SUPABASE_URL
-              </code>{" "}
-              và{" "}
-              <code className="rounded bg-amber-100 px-1 py-0.5 font-mono">
-                NEXT_PUBLIC_SUPABASE_ANON_KEY
-              </code>{" "}
-              vào tệp <code className="font-mono">.env.local</code> để sử dụng
-              tính năng xác thực.
-            </p>
+            {message?.text || urlError}
           </div>
         )}
 
-        <div className="mb-6 grid grid-cols-2 rounded-lg bg-slate-100 p-1">
-          <button
-            type="button"
-            onClick={() => handleModeChange("login")}
-            className={`rounded-md py-2 text-sm font-medium transition ${
-              mode === "login"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Đăng nhập
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeChange("register")}
-            className={`rounded-md py-2 text-sm font-medium transition ${
-              mode === "register"
-                ? "bg-white text-slate-900 shadow-xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            Đăng ký
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label
-              htmlFor="email"
-              className="mb-1.5 block text-sm font-medium text-slate-700"
+              htmlFor="orbit-email"
+              className="mb-1 block text-xs font-medium text-muted"
             >
               Email
             </label>
             <input
-              id="email"
+              id="orbit-email"
               type="email"
               required
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="sinhvien@example.com"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+              placeholder="ban@example.com"
+              className="w-full rounded-xl border border-line bg-page px-3.5 py-2.5 text-sm text-ink outline-none transition focus:border-cobalt"
             />
           </div>
 
           <div>
             <label
-              htmlFor="password"
-              className="mb-1.5 block text-sm font-medium text-slate-700"
+              htmlFor="orbit-password"
+              className="mb-1 block text-xs font-medium text-muted"
             >
               Mật khẩu
             </label>
             <input
-              id="password"
+              id="orbit-password"
               type="password"
               required
               minLength={6}
               autoComplete={
-                mode === "login" ? "current-password" : "new-password"
+                mode === "signin" ? "current-password" : "new-password"
               }
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Tối thiểu 6 ký tự"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
+              placeholder="••••••••"
+              className="w-full rounded-xl border border-line bg-page px-3.5 py-2.5 text-sm text-ink outline-none transition focus:border-cobalt"
             />
           </div>
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
-            >
-              {errorMsg}
-            </div>
-          )}
-
-          {successMsg && (
-            <div
-              role="status"
-              className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-700"
-            >
-              {successMsg}
-            </div>
-          )}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className="w-full rounded-full bg-cobalt py-2.5 text-sm font-semibold text-white transition hover:bg-cobalt-hover disabled:opacity-60"
           >
             {loading
               ? "Đang xử lý..."
-              : mode === "login"
+              : mode === "signin"
                 ? "Đăng nhập"
-                : "Đăng ký"}
+                : "Tạo tài khoản"}
           </button>
         </form>
 
-        <div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-          <div className="h-px flex-1 bg-slate-200" />
-          <span>hoặc</span>
-          <div className="h-px flex-1 bg-slate-200" />
+        <div className="mt-5 text-center text-xs text-muted">
+          {mode === "signin" ? (
+            <>
+              Chưa có tài khoản?{" "}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("signup");
+                  setMessage(null);
+                }}
+                className="font-semibold text-cobalt hover:underline"
+              >
+                Đăng ký ngay
+              </button>
+            </>
+          ) : (
+            <>
+              Đã có tài khoản?{" "}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("signin");
+                  setMessage(null);
+                }}
+                className="font-semibold text-cobalt hover:underline"
+              >
+                Đăng nhập
+              </button>
+            </>
+          )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => void handleGoogleLogin()}
-          disabled={loading}
-          className="flex w-full items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              fill="#4285F4"
-              d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24Z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.28 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.28a12 12 0 0 0 0 10.8l4-3.1Z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.94 1.19 15.23 0 12 0A12 12 0 0 0 1.28 6.6l4 3.1c.95-2.84 3.6-4.95 6.72-4.95Z"
-            />
-          </svg>
-          <span>Tiếp tục với Google</span>
-        </button>
       </div>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-page text-sm text-muted">
+          Đang tải...
+        </div>
+      }
+    >
+      <LoginForm />
+    </Suspense>
   );
 }

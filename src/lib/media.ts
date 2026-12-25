@@ -1,75 +1,62 @@
 import { supabase } from "@/lib/supabase";
 
 /**
- * Compresses any photo on the client to <= ~150KB JPEG so 1GB Supabase Free Storage
- * comfortably holds ~8,000 chat photos / Locket moments for 100-1,000 users.
+ * Client-side image compression (~80–150KB WebP/JPEG) to keep Supabase Storage fast & within free tier.
  */
-export function compressImageToBlob(
+export async function compressImage(
   file: File,
-  maxDim = 1080,
-  quality = 0.76
+  maxDimension = 1200,
+  quality = 0.78
 ): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    if (!file.type.startsWith("image/")) {
-      reject(new Error("Chỉ hỗ trợ tệp hình ảnh (PNG, JPG, WebP)."));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Không đọc được tệp ảnh."));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Tệp ảnh không hợp lệ."));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          reject(new Error("Trình duyệt không hỗ trợ nén ảnh."));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              reject(new Error("Không thể nén ảnh."));
-              return;
-            }
-            resolve(blob);
-          },
-          "image/jpeg",
-          quality
-        );
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Không thể khởi tạo canvas nén ảnh.");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+
+  const tryEncode = (type: string) =>
+    new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((blob) => resolve(blob), type, quality)
+    );
+
+  const webp = await tryEncode("image/webp");
+  if (webp && webp.type === "image/webp") return webp;
+  const jpeg = await tryEncode("image/jpeg");
+  if (jpeg) return jpeg;
+  throw new Error("Không thể nén ảnh.");
 }
 
-export async function uploadCompressedMedia(
+export async function uploadOrbitImage(
   userId: string,
-  file: File,
-  folder: "chat" | "group-avatar" | "chat-bg"
+  folder: "chat" | "avatars" | "backgrounds",
+  file: File
 ): Promise<string> {
-  const maxDim = folder === "group-avatar" ? 512 : 1080;
-  const blob = await compressImageToBlob(file, maxDim, 0.76);
-  const filePath = `${userId}/${folder}-${Date.now()}.jpg`;
-
-  const { error } = await supabase.storage
-    .from("media")
-    .upload(filePath, blob, { contentType: "image/jpeg", upsert: true });
-
-  if (error) {
-    throw new Error(
-      `Không tải được ảnh (hãy chạy supabase/superapp_s1.sql): ${error.message}`
-    );
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Vui lòng chọn tệp hình ảnh hợp lệ.");
   }
+  const maxDim = folder === "avatars" ? 512 : 1200;
+  const blob = await compressImage(file, maxDim, 0.78);
+  const ext = blob.type === "image/webp" ? "webp" : "jpg";
+  const path = `${userId}/${folder}/${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
 
-  const { data } = supabase.storage.from("media").getPublicUrl(filePath);
+  const { error } = await supabase.storage.from("media").upload(path, blob, {
+    contentType: blob.type,
+    cacheControl: "31536000",
+    upsert: false,
+  });
+  if (error) {
+    throw new Error(`Tải ảnh thất bại: ${error.message}`);
+  }
+  const { data } = supabase.storage.from("media").getPublicUrl(path);
   return data.publicUrl;
 }
 
@@ -78,22 +65,26 @@ export async function uploadVoiceNote(
   blob: Blob
 ): Promise<string> {
   if (blob.size > 4 * 1024 * 1024) {
-    throw new Error("Tin nhắn thoại quá lớn (tối đa 60 giây).");
+    throw new Error("Tin nhắn thoại quá lớn (tối đa 4MB).");
   }
   const mime = blob.type || "audio/webm";
-  const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
-  const filePath = `${userId}/voice-${Date.now()}.${ext}`;
+  const ext = mime.includes("mp4")
+    ? "m4a"
+    : mime.includes("ogg")
+      ? "ogg"
+      : "webm";
+  const path = `${userId}/voice/${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}.${ext}`;
 
-  const { error } = await supabase.storage
-    .from("media")
-    .upload(filePath, blob, { contentType: mime, upsert: false });
-
+  const { error } = await supabase.storage.from("media").upload(path, blob, {
+    contentType: mime,
+    cacheControl: "31536000",
+    upsert: false,
+  });
   if (error) {
-    throw new Error(
-      `Không tải được tin nhắn thoại (hãy chạy supabase/superapp_v7.sql): ${error.message}`
-    );
+    throw new Error(`Tải tin nhắn thoại thất bại: ${error.message}`);
   }
-
-  const { data } = supabase.storage.from("media").getPublicUrl(filePath);
+  const { data } = supabase.storage.from("media").getPublicUrl(path);
   return data.publicUrl;
 }
