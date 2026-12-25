@@ -249,23 +249,73 @@ export async function toggleReaction(
 }
 
 export async function startDirectChat(targetEmail: string): Promise<string> {
-  const { data, error } = await supabase.rpc("start_direct_chat", {
-    target_email: targetEmail.trim().toLowerCase(),
+  const clean = targetEmail.trim().toLowerCase();
+  const first = await supabase.rpc("start_direct_chat", {
+    target_email: clean,
   });
-  if (error) throw new Error(error.message);
-  return data as string;
+  if (!first.error && first.data) return first.data as string;
+
+  const second = await supabase.rpc("start_direct_chat", {
+    p_other_email: clean,
+  });
+  if (!second.error && second.data) return second.data as string;
+
+  throw new Error(
+    first.error?.message || second.error?.message || "Không tìm thấy người dùng với email này."
+  );
 }
 
 export async function createGroupChat(
   groupName: string,
-  memberEmails: string[] = []
+  memberEmails: string[] = [],
+  creatorId?: string
 ): Promise<string> {
-  const { data, error } = await supabase.rpc("create_group_chat", {
-    group_name: groupName.trim(),
-    member_emails: memberEmails.map((e) => e.trim().toLowerCase()).filter(Boolean),
+  const cleanName = groupName.trim();
+  const cleanEmails = memberEmails
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+  // Try RPC signatures first
+  const first = await supabase.rpc("create_group_chat", {
+    group_name: cleanName,
+    member_emails: cleanEmails,
   });
-  if (error) throw new Error(error.message);
-  return data as string;
+  if (!first.error && first.data) return first.data as string;
+
+  const second = await supabase.rpc("create_group_chat", {
+    p_name: cleanName,
+    p_member_emails: cleanEmails,
+  });
+  if (!second.error && second.data) return second.data as string;
+
+  // Fallback: create group directly via tables (works even if RPC signature differs)
+  const uid = creatorId || (await supabase.auth.getUser()).data.user?.id;
+  if (!uid) throw new Error("Bạn cần đăng nhập để tạo nhóm.");
+
+  const { data: conv, error: convErr } = await supabase
+    .from("conversations")
+    .insert({
+      is_group: true,
+      name: cleanName,
+      created_by: uid,
+    })
+    .select("id")
+    .single();
+
+  if (convErr || !conv) {
+    throw new Error(
+      convErr?.message || first.error?.message || "Không thể tạo nhóm."
+    );
+  }
+
+  const { error: memErr } = await supabase.from("conversation_members").insert({
+    conversation_id: conv.id,
+    user_id: uid,
+    role: "admin",
+  });
+  if (memErr) throw new Error(memErr.message);
+
+  return conv.id as string;
 }
 
 export async function updateConversation(

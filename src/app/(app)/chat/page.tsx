@@ -88,6 +88,7 @@ function ChatWorkspace() {
   const [groupName, setGroupName] = useState("");
   const [groupEmails, setGroupEmails] = useState("");
   const [modalBusy, setModalBusy] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
@@ -451,6 +452,7 @@ function ChatWorkspace() {
   const handleCreateConversation = async (e: React.FormEvent) => {
     e.preventDefault();
     setModalBusy(true);
+    setModalError(null);
     setErrorBanner(null);
     try {
       let newId: string;
@@ -461,7 +463,7 @@ function ChatWorkspace() {
           .split(/[,\s]+/)
           .map((s) => s.trim())
           .filter(Boolean);
-        newId = await createGroupChat(groupName, emails);
+        newId = await createGroupChat(groupName, emails, userId ?? undefined);
       }
       setNewChatModal(false);
       setDmEmail("");
@@ -470,9 +472,10 @@ function ChatWorkspace() {
       await loadConversations();
       setActiveId(newId);
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : "Không thể tạo cuộc trò chuyện."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Không thể tạo cuộc trò chuyện.";
+      setModalError(msg);
+      setErrorBanner(msg);
     } finally {
       setModalBusy(false);
     }
@@ -1184,6 +1187,19 @@ function ChatWorkspace() {
                 Tạo nhóm mới
               </button>
             </div>
+
+            {modalError && (
+              <div
+                className="mt-3 rounded-xl border px-3 py-2 text-xs font-medium"
+                style={{
+                  borderColor: "var(--danger)",
+                  backgroundColor: "var(--danger-bg)",
+                  color: "var(--danger)",
+                }}
+              >
+                {modalError}
+              </div>
+            )}
 
             <form onSubmit={handleCreateConversation} className="mt-4 space-y-3">
               {newChatMode === "dm" ? (

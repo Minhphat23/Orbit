@@ -40,7 +40,7 @@ export async function listMyFriendships(userId: string): Promise<Friendship[]> {
     .from("friendships")
     .select("*")
     .or(`requester_id.eq.${userId},addressee_id.eq.${userId}`)
-    .order("updated_at", { ascending: false });
+    .order("created_at", { ascending: false });
 
   if (error) throw new Error(error.message);
   return (data ?? []) as Friendship[];
@@ -69,7 +69,7 @@ export async function acceptFriendRequest(
 ): Promise<Friendship> {
   const { data, error } = await supabase
     .from("friendships")
-    .update({ status: "accepted", updated_at: new Date().toISOString() })
+    .update({ status: "accepted" })
     .eq("id", friendshipId)
     .select("*")
     .single();

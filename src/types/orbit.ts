@@ -64,7 +64,7 @@ export interface Friendship {
   addressee_id: string;
   status: "pending" | "accepted";
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface DiscoverableUser {
