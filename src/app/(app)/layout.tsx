@@ -18,6 +18,7 @@ import {
   isConversationUnread,
   listMyConversations,
 } from "@/lib/chat";
+import { attachNativeFcmBridge } from "@/lib/fcm";
 import { registerOrbitServiceWorker } from "@/lib/notifications";
 import { getDisplayName } from "@/lib/profile";
 import { supabase } from "@/lib/supabase";
@@ -68,6 +69,12 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void registerOrbitServiceWorker();
   }, []);
+
+  // Sync Android APK native FCM token into Supabase push_tokens
+  useEffect(() => {
+    if (!userId) return;
+    return attachNativeFcmBridge(userId);
+  }, [userId]);
 
   // Global Unread Counter (Messenger/Zalo style badge on Đoạn chat tab)
   useEffect(() => {

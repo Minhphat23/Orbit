@@ -58,6 +58,7 @@ import {
   toggleReaction,
   unsendMessage,
 } from "@/lib/chat";
+import { triggerConversationPush } from "@/lib/fcm";
 import { discoverUsers, listMyFriendships } from "@/lib/friends";
 import {
   uploadChatFile,
@@ -618,6 +619,15 @@ function ChatWorkspace() {
         payload: sent,
       });
     }
+    triggerConversationPush({
+      conversationId: sent.conversation_id,
+      title: activeConv?.is_group
+        ? `${myDisplayName} · ${activeConv.name || "Nhóm Orbit"}`
+        : myDisplayName,
+      body: previewTextForMessage(sent),
+      senderName: myDisplayName,
+      type: "message",
+    });
     setMessages((prev) =>
       prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
     );
@@ -736,6 +746,15 @@ function ChatWorkspace() {
           payload: sent,
         });
       }
+      triggerConversationPush({
+        conversationId: sent.conversation_id,
+        title: activeConv?.is_group
+          ? `${myDisplayName} · ${activeConv.name || "Nhóm Orbit"}`
+          : myDisplayName,
+        body: previewTextForMessage(sent),
+        senderName: myDisplayName,
+        type: "message",
+      });
       setMessages((prev) => {
         const withoutTemp = prev.filter((m) => m.id !== tempId);
         return withoutTemp.some((m) => m.id === sent.id)

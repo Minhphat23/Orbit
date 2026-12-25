@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import { triggerConversationPush } from "@/lib/fcm";
 import { isSoundMuted } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 
@@ -393,6 +394,16 @@ export function CallModal({
               callerAvatar: myAvatar || "",
               mode,
               offer,
+            });
+            triggerConversationPush({
+              conversationId,
+              title: myName,
+              body:
+                mode === "video"
+                  ? "📹 Đang gọi video cho bạn trên Orbit..."
+                  : "📞 Đang gọi thoại cho bạn trên Orbit...",
+              senderName: myName,
+              type: "call",
             });
             setStatus("ringing");
           } catch (err) {

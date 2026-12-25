@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "135846610529",
+    "project_id": "orbit-865cc",
+    "storage_bucket": "orbit-865cc.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:135846610529:android:4c693236c39f68024f8c20",
+        "android_client_info": {
+          "package_name": "app.orbit.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCCBT4avxQtW4OlMSOCHVZNvy6S9ZyGhqs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
