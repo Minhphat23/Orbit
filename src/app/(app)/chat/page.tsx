@@ -21,15 +21,20 @@ import {
   getConversationAvatar,
   getConversationTitle,
   listMyConversations,
-  markConversationRead,
   sendMessage,
   startDirectChat,
   toggleReaction,
 } from "@/lib/chat";
+import { discoverUsers, listMyFriendships } from "@/lib/friends";
 import { uploadOrbitImage, uploadVoiceNote } from "@/lib/media";
+import { getDisplayName } from "@/lib/profile";
 import { playClickSound, playReceiveSound, playSendSound } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
-import type { ConversationWithDetails, Message } from "@/types/orbit";
+import type {
+  ConversationWithDetails,
+  DiscoverableUser,
+  Message,
+} from "@/types/orbit";
 
 function formatShortTime(iso: string): string {
   const d = new Date(iso);
@@ -54,10 +59,18 @@ function formatRecTime(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function previewTextForMessage(msg: Message): string {
+  if (msg.audio_url) return "🎤 Tin nhắn thoại";
+  if (msg.content?.trim()) return msg.content.trim().slice(0, 90);
+  if (msg.image_url) return "📷 Đã gửi một ảnh";
+  return "Tin nhắn mới";
+}
+
 function ChatWorkspace() {
   const searchParams = useSearchParams();
   const initialConvParam = searchParams.get("c");
-  const { userId } = useOrbit();
+  const { userId, userEmail, profile } = useOrbit();
+  const myDisplayName = getDisplayName(profile, userEmail);
 
   const [conversations, setConversations] = useState<ConversationWithDetails[]>(
     []
@@ -82,16 +95,23 @@ function ChatWorkspace() {
     open: boolean;
     tab: "summary" | "ask";
   }>({ open: false, tab: "summary" });
+
+  // New chat / group modal
   const [newChatModal, setNewChatModal] = useState(false);
   const [newChatMode, setNewChatMode] = useState<"dm" | "group">("dm");
   const [dmEmail, setDmEmail] = useState("");
   const [groupName, setGroupName] = useState("");
   const [groupEmails, setGroupEmails] = useState("");
+  const [friendsForGroup, setFriendsForGroup] = useState<DiscoverableUser[]>(
+    []
+  );
+  const [selectedFriendIds, setSelectedFriendIds] = useState<string[]>([]);
   const [modalBusy, setModalBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
   const [reactPickerFor, setReactPickerFor] = useState<string | null>(null);
 
   // Voice recording state
@@ -115,7 +135,8 @@ function ChatWorkspace() {
     const map: Record<string, string> = {};
     if (activeConv) {
       for (const m of activeConv.members) {
-        map[m.user_id] = m.username || m.email?.split("@")[0] || "Thành viên";
+        map[m.user_id] =
+          m.username?.trim() || m.user_email?.split("@")[0] || "Thành viên";
       }
     }
     return map;
@@ -127,10 +148,10 @@ function ChatWorkspace() {
       const list = await listMyConversations(userId);
       setConversations(list);
       setActiveId((prev) => {
-        if (prev && list.some((c) => c.id === prev)) return prev;
         if (initialConvParam && list.some((c) => c.id === initialConvParam)) {
           return initialConvParam;
         }
+        if (prev && list.some((c) => c.id === prev)) return prev;
         return prev;
       });
     } catch (err) {
@@ -149,6 +170,32 @@ function ChatWorkspace() {
     return () => cancelAnimationFrame(id);
   }, [loadConversations]);
 
+  // Load accepted friends when opening the New Chat / Group modal
+  const openNewChatModal = async () => {
+    playClickSound();
+    setModalError(null);
+    setSelectedFriendIds([]);
+    setNewChatModal(true);
+    if (!userId) return;
+    try {
+      const [friendships, users] = await Promise.all([
+        listMyFriendships(userId),
+        discoverUsers(""),
+      ]);
+      const acceptedIds = new Set<string>();
+      for (const f of friendships) {
+        if (f.status === "accepted") {
+          acceptedIds.add(
+            f.requester_id === userId ? f.addressee_id : f.requester_id
+          );
+        }
+      }
+      setFriendsForGroup(users.filter((u) => acceptedIds.has(u.user_id)));
+    } catch {
+      // optional friend picker
+    }
+  };
+
   // Load messages + subscribe realtime for active conversation
   useEffect(() => {
     if (!activeId || !userId) return;
@@ -161,7 +208,6 @@ function ChatWorkspace() {
         if (!mounted) return;
         setMessages(list);
         setHasMore(list.length >= 35);
-        void markConversationRead(activeId, userId);
         setTimeout(
           () => bottomRef.current?.scrollIntoView({ behavior: "auto" }),
           50
@@ -191,9 +237,17 @@ function ChatWorkspace() {
         },
         (payload) => {
           const incoming = payload.new as Message;
+          const normalized: Message = {
+            ...incoming,
+            content: incoming.content ?? "",
+            image_url: incoming.image_url ?? "",
+            audio_url: incoming.audio_url ?? "",
+            sender_name: incoming.sender_name ?? "",
+            reactions: [],
+          };
           setMessages((prev) => {
-            if (prev.some((m) => m.id === incoming.id)) return prev;
-            return [...prev, { ...incoming, reactions: [] }];
+            if (prev.some((m) => m.id === normalized.id)) return prev;
+            return [...prev, normalized];
           });
           setConversations((prev) =>
             prev
@@ -201,16 +255,17 @@ function ChatWorkspace() {
                 c.id === activeId
                   ? {
                       ...c,
-                      last_message: incoming,
-                      updated_at: incoming.created_at,
+                      last_message_text: previewTextForMessage(normalized),
+                      last_message_at: normalized.created_at,
                     }
                   : c
               )
-              .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+              .sort((a, b) =>
+                b.last_message_at.localeCompare(a.last_message_at)
+              )
           );
-          if (incoming.sender_id !== userId) {
+          if (normalized.sender_id !== userId) {
             playReceiveSound();
-            void markConversationRead(activeId, userId);
           }
           setTimeout(
             () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
@@ -276,6 +331,30 @@ function ChatWorkspace() {
     };
   }, [stopRecordingCleanup]);
 
+  const appendSentMessage = (sent: Message) => {
+    setMessages((prev) =>
+      prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
+    );
+    setConversations((prev) =>
+      prev
+        .map((c) =>
+          c.id === sent.conversation_id
+            ? {
+                ...c,
+                last_message_text: previewTextForMessage(sent),
+                last_message_at: sent.created_at,
+                streak_days: Math.max(c.streak_days ?? 0, 1),
+              }
+            : c
+        )
+        .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
+    );
+    setTimeout(
+      () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
+      40
+    );
+  };
+
   const handleLoadOlder = async () => {
     if (!activeId || messages.length === 0) return;
     const oldest = messages[0].created_at;
@@ -305,27 +384,13 @@ function ChatWorkspace() {
       const sent = await sendMessage({
         conversationId: activeId,
         senderId: userId,
+        senderName: myDisplayName,
         content: text,
         replyToId: replyId,
         disappearMinutes: disappearMins,
       });
       playSendSound();
-      setMessages((prev) =>
-        prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
-      );
-      setConversations((prev) =>
-        prev
-          .map((c) =>
-            c.id === activeId
-              ? { ...c, last_message: sent, updated_at: sent.created_at }
-              : c
-          )
-          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      );
-      setTimeout(
-        () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
-        40
-      );
+      appendSentMessage(sent);
     } catch (err) {
       setDraft(text);
       setErrorBanner(err instanceof Error ? err.message : "Gửi tin thất bại.");
@@ -345,15 +410,14 @@ function ChatWorkspace() {
       const sent = await sendMessage({
         conversationId: activeId,
         senderId: userId,
+        senderName: myDisplayName,
         imageUrl,
         replyToId: replyTo?.id ?? null,
         disappearMinutes: disappearMins,
       });
       setReplyTo(null);
       playSendSound();
-      setMessages((prev) =>
-        prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
-      );
+      appendSentMessage(sent);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Tải ảnh thất bại.");
     } finally {
@@ -390,15 +454,14 @@ function ChatWorkspace() {
           const sent = await sendMessage({
             conversationId: activeId,
             senderId: userId,
+            senderName: myDisplayName,
             audioUrl,
             replyToId: replyTo?.id ?? null,
             disappearMinutes: disappearMins,
           });
           setReplyTo(null);
           playSendSound();
-          setMessages((prev) =>
-            prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
-          );
+          appendSentMessage(sent);
         } catch (err) {
           setErrorBanner(
             err instanceof Error ? err.message : "Gửi tin nhắn thoại thất bại."
@@ -444,13 +507,35 @@ function ChatWorkspace() {
       void channelRef.current.send({
         type: "broadcast",
         event: "typing",
-        payload: { userId, name: memberNames[userId] || "Ai đó" },
+        payload: { userId, name: myDisplayName },
       });
     }
   };
 
+  const handleReact = async (msg: Message, emoji: string) => {
+    if (!userId || !activeId) return;
+    setReactPickerFor(null);
+    setSelectedMsgId(null);
+    try {
+      await toggleReaction(msg.id, userId, emoji, msg.reactions);
+      const refreshed = await fetchMessages(activeId, { limit: 35 });
+      setMessages(refreshed);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Không thể thả cảm xúc."
+      );
+    }
+  };
+
+  const toggleFriendSelection = (uid: string) => {
+    setSelectedFriendIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
+
   const handleCreateConversation = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userId) return;
     setModalBusy(true);
     setModalError(null);
     setErrorBanner(null);
@@ -463,12 +548,19 @@ function ChatWorkspace() {
           .split(/[,\s]+/)
           .map((s) => s.trim())
           .filter(Boolean);
-        newId = await createGroupChat(groupName, emails, userId ?? undefined);
+        newId = await createGroupChat({
+          groupName,
+          creatorId: userId,
+          creatorEmail: userEmail,
+          memberUserIds: selectedFriendIds,
+          memberEmails: emails,
+        });
       }
       setNewChatModal(false);
       setDmEmail("");
       setGroupName("");
       setGroupEmails("");
+      setSelectedFriendIds([]);
       await loadConversations();
       setActiveId(newId);
     } catch (err) {
@@ -506,10 +598,7 @@ function ChatWorkspace() {
           </h1>
           <button
             type="button"
-            onClick={() => {
-              playClickSound();
-              setNewChatModal(true);
-            }}
+            onClick={() => void openNewChatModal()}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-cobalt-tint text-cobalt transition hover:bg-cobalt hover:text-white"
             title="Cuộc trò chuyện mới"
             aria-label="Cuộc trò chuyện mới"
@@ -556,14 +645,8 @@ function ChatWorkspace() {
                 const title = getConversationTitle(conv, userId);
                 const avatar = getConversationAvatar(conv, userId);
                 const selected = conv.id === activeId;
-                const last = conv.last_message;
-                const preview = last
-                  ? last.audio_url
-                    ? "Tin nhắn thoại"
-                    : last.image_url && !last.content
-                      ? "Đã gửi một ảnh"
-                      : last.content || ""
-                  : "Bắt đầu cuộc trò chuyện";
+                const preview =
+                  conv.last_message_text?.trim() || "Bắt đầu cuộc trò chuyện";
 
                 return (
                   <button
@@ -573,11 +656,11 @@ function ChatWorkspace() {
                       setActiveId(conv.id);
                       setShowInfo(false);
                       setReplyTo(null);
+                      setSelectedMsgId(null);
+                      setReactPickerFor(null);
                     }}
                     className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
-                      selected
-                        ? "bg-cobalt-tint"
-                        : "hover:bg-page"
+                      selected ? "bg-cobalt-tint" : "hover:bg-page"
                     }`}
                   >
                     <Avatar
@@ -596,7 +679,7 @@ function ChatWorkspace() {
                           {title}
                         </span>
                         <span className="shrink-0 text-[11px] text-muted">
-                          {formatListTime(last?.created_at || conv.updated_at)}
+                          {formatListTime(conv.last_message_at || conv.created_at)}
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2">
@@ -641,7 +724,7 @@ function ChatWorkspace() {
           <div className="flex h-full min-w-0 flex-1 overflow-hidden">
             <div
               className="flex min-w-0 flex-1 flex-col bg-surface"
-              style={getChatBackgroundStyle(activeConv.theme_bg)}
+              style={getChatBackgroundStyle(activeConv.wallpaper)}
             >
               {/* Frosted Porcelain Header */}
               <header className="porcelain-glass z-10 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-line px-3 sm:px-4">
@@ -769,9 +852,14 @@ function ChatWorkspace() {
                     const senderMember = activeConv.members.find(
                       (m) => m.user_id === msg.sender_id
                     );
+                    const senderLabel =
+                      memberNames[msg.sender_id] ||
+                      msg.sender_name ||
+                      "Thành viên";
                     const replied = msg.reply_to_id
                       ? messages.find((m) => m.id === msg.reply_to_id)
                       : null;
+                    const actionsOpen = selectedMsgId === msg.id;
 
                     const reactionGroups = new Map<string, number>();
                     for (const r of msg.reactions ?? []) {
@@ -793,10 +881,7 @@ function ChatWorkspace() {
                             {showSenderMeta ? (
                               <Avatar
                                 src={senderMember?.avatar_url}
-                                name={
-                                  senderMember?.username ||
-                                  memberNames[msg.sender_id]
-                                }
+                                name={senderLabel}
                                 size="xs"
                               />
                             ) : null}
@@ -810,7 +895,7 @@ function ChatWorkspace() {
                         >
                           {showSenderMeta && activeConv.is_group && (
                             <span className="mb-1 ml-2 text-[11px] font-medium text-muted">
-                              {memberNames[msg.sender_id] || "Thành viên"}
+                              {senderLabel}
                             </span>
                           )}
 
@@ -826,10 +911,17 @@ function ChatWorkspace() {
 
                           <div className="relative flex items-center gap-1.5">
                             {isMine && (
-                              <div className="hidden items-center gap-1 group-hover:flex">
+                              <div
+                                className={`items-center gap-1 ${
+                                  actionsOpen ? "flex" : "hidden group-hover:flex"
+                                }`}
+                              >
                                 <button
                                   type="button"
-                                  onClick={() => setReplyTo(msg)}
+                                  onClick={() => {
+                                    setReplyTo(msg);
+                                    setSelectedMsgId(null);
+                                  }}
                                   className="rounded-full p-1 text-xs text-muted hover:bg-bubble-in hover:text-ink"
                                   title="Trả lời"
                                 >
@@ -851,7 +943,12 @@ function ChatWorkspace() {
                             )}
 
                             <div
-                              className={`rounded-[20px] px-3.5 py-2 text-sm leading-relaxed ${
+                              onClick={() =>
+                                setSelectedMsgId((cur) =>
+                                  cur === msg.id ? null : msg.id
+                                )
+                              }
+                              className={`cursor-pointer rounded-[20px] px-3.5 py-2 text-sm leading-relaxed ${
                                 isMine
                                   ? "bg-cobalt text-white"
                                   : "bg-bubble-in text-ink"
@@ -862,9 +959,10 @@ function ChatWorkspace() {
                                 <img
                                   src={msg.image_url}
                                   alt="Ảnh trong chat"
-                                  onClick={() =>
-                                    setLightboxUrl(msg.image_url || null)
-                                  }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLightboxUrl(msg.image_url);
+                                  }}
                                   className="mb-1.5 max-h-64 max-w-full cursor-pointer rounded-2xl object-cover"
                                 />
                               )}
@@ -873,6 +971,7 @@ function ChatWorkspace() {
                                 <audio
                                   controls
                                   src={msg.audio_url}
+                                  onClick={(e) => e.stopPropagation()}
                                   className="mb-1 h-9 w-[210px] max-w-full"
                                 />
                               )}
@@ -888,13 +987,17 @@ function ChatWorkspace() {
                                   isMine ? "text-white/75" : "text-muted"
                                 }`}
                               >
-                                {msg.expires_at && <span>⏳</span>}
+                                {msg.vanish_at && <span>⏳</span>}
                                 <span>{formatShortTime(msg.created_at)}</span>
                               </div>
                             </div>
 
                             {!isMine && (
-                              <div className="hidden items-center gap-1 group-hover:flex">
+                              <div
+                                className={`items-center gap-1 ${
+                                  actionsOpen ? "flex" : "hidden group-hover:flex"
+                                }`}
+                              >
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -909,7 +1012,10 @@ function ChatWorkspace() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setReplyTo(msg)}
+                                  onClick={() => {
+                                    setReplyTo(msg);
+                                    setSelectedMsgId(null);
+                                  }}
                                   className="rounded-full p-1 text-xs text-muted hover:bg-bubble-in hover:text-ink"
                                   title="Trả lời"
                                 >
@@ -926,15 +1032,7 @@ function ChatWorkspace() {
                                 <button
                                   key={emoji}
                                   type="button"
-                                  onClick={() => {
-                                    setReactPickerFor(null);
-                                    void toggleReaction(
-                                      msg.id,
-                                      userId,
-                                      emoji,
-                                      msg.reactions
-                                    );
-                                  }}
+                                  onClick={() => void handleReact(msg, emoji)}
                                   className="rounded-full p-1 text-sm transition hover:scale-110 hover:bg-bubble-in"
                                 >
                                   {emoji}
@@ -951,14 +1049,7 @@ function ChatWorkspace() {
                                   <button
                                     key={emoji}
                                     type="button"
-                                    onClick={() =>
-                                      void toggleReaction(
-                                        msg.id,
-                                        userId,
-                                        emoji,
-                                        msg.reactions
-                                      )
-                                    }
+                                    onClick={() => void handleReact(msg, emoji)}
                                     className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
                                   >
                                     {emoji} {count > 1 ? count : ""}
@@ -1105,6 +1196,7 @@ function ChatWorkspace() {
             {showInfo && (
               <div className="fixed inset-0 z-40 flex justify-end bg-black/25 md:static md:inset-auto md:bg-transparent">
                 <ChatInfoPanel
+                  key={activeConv.id}
                   conversation={activeConv}
                   userId={userId}
                   onClose={() => setShowInfo(false)}
@@ -1139,6 +1231,7 @@ function ChatWorkspace() {
       {/* Orbit AI Modal */}
       {activeConv && (
         <OrbitAiModal
+          key={activeConv.id}
           open={aiModal.open}
           initialTab={aiModal.tab}
           conversationTitle={getConversationTitle(activeConv, userId)}
@@ -1151,7 +1244,7 @@ function ChatWorkspace() {
       {/* New Chat / Group Modal */}
       {newChatModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
-          <div className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 text-ink">
+          <div className="max-h-[88vh] w-full max-w-md overflow-y-auto rounded-3xl border border-line bg-surface p-6 text-ink">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold">Cuộc trò chuyện mới</h2>
               <button
@@ -1166,7 +1259,10 @@ function ChatWorkspace() {
             <div className="mt-4 flex gap-2">
               <button
                 type="button"
-                onClick={() => setNewChatMode("dm")}
+                onClick={() => {
+                  setNewChatMode("dm");
+                  setModalError(null);
+                }}
                 className={`flex-1 rounded-full py-2 text-xs font-semibold transition ${
                   newChatMode === "dm"
                     ? "bg-cobalt text-white"
@@ -1177,7 +1273,10 @@ function ChatWorkspace() {
               </button>
               <button
                 type="button"
-                onClick={() => setNewChatMode("group")}
+                onClick={() => {
+                  setNewChatMode("group");
+                  setModalError(null);
+                }}
                 className={`flex-1 rounded-full py-2 text-xs font-semibold transition ${
                   newChatMode === "group"
                     ? "bg-cobalt text-white"
@@ -1201,7 +1300,10 @@ function ChatWorkspace() {
               </div>
             )}
 
-            <form onSubmit={handleCreateConversation} className="mt-4 space-y-3">
+            <form
+              onSubmit={handleCreateConversation}
+              className="mt-4 space-y-3"
+            >
               {newChatMode === "dm" ? (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-muted">
@@ -1231,9 +1333,53 @@ function ChatWorkspace() {
                       className="w-full rounded-xl border border-line bg-page px-3.5 py-2.5 text-sm text-ink outline-none focus:border-cobalt"
                     />
                   </div>
+
+                  {friendsForGroup.length > 0 && (
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-muted">
+                        Chọn bạn bè thêm vào nhóm ({selectedFriendIds.length})
+                      </label>
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-2xl border border-line bg-page p-2">
+                        {friendsForGroup.map((f) => {
+                          const checked = selectedFriendIds.includes(f.user_id);
+                          return (
+                            <button
+                              key={f.user_id}
+                              type="button"
+                              onClick={() => toggleFriendSelection(f.user_id)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
+                                checked ? "bg-cobalt-tint" : "hover:bg-surface"
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <Avatar
+                                  src={f.avatar_url}
+                                  name={f.username}
+                                  size="xs"
+                                />
+                                <span className="truncate text-xs font-medium text-ink">
+                                  {f.username}
+                                </span>
+                              </div>
+                              <span
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-bold ${
+                                  checked
+                                    ? "border-cobalt bg-cobalt text-white"
+                                    : "border-line bg-surface text-transparent"
+                                }`}
+                              >
+                                ✓
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label className="mb-1 block text-xs font-medium text-muted">
-                      Email thành viên (tùy chọn, cách nhau dấu phẩy)
+                      Hoặc nhập email thành viên (tùy chọn, cách nhau dấu phẩy)
                     </label>
                     <input
                       type="text"

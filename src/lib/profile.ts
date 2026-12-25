@@ -15,8 +15,8 @@ export function getDisplayName(
 export async function getMyProfile(userId: string): Promise<Profile | null> {
   const { data, error } = await supabase
     .from("profiles")
-    .select("id, username, avatar_url, updated_at")
-    .eq("id", userId)
+    .select("user_id, username, avatar_url, updated_at")
+    .eq("user_id", userId)
     .maybeSingle();
 
   if (error) {
@@ -31,16 +31,16 @@ export async function saveMyProfile(
   updates: { username?: string; avatar_url?: string | null }
 ): Promise<Profile> {
   const payload = {
-    id: userId,
-    username: updates.username?.trim() || null,
-    avatar_url: updates.avatar_url ?? null,
+    user_id: userId,
+    username: updates.username?.trim() ?? "",
+    avatar_url: updates.avatar_url?.trim() ?? "",
     updated_at: new Date().toISOString(),
   };
 
   const { data, error } = await supabase
     .from("profiles")
-    .upsert(payload, { onConflict: "id" })
-    .select("id, username, avatar_url, updated_at")
+    .upsert(payload, { onConflict: "user_id" })
+    .select("user_id, username, avatar_url, updated_at")
     .single();
 
   if (error) {

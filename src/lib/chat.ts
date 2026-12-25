@@ -1,3 +1,5 @@
+import type React from "react";
+import { discoverUsers, inviteUserToConversation } from "@/lib/friends";
 import { supabase } from "@/lib/supabase";
 import type {
   Conversation,
@@ -14,7 +16,7 @@ export interface ChatThemePreset {
 }
 
 export const ORBIT_CHAT_THEMES: ChatThemePreset[] = [
-  { id: "porcelain", label: "Sứ trắng mặc định", css: "" },
+  { id: "default", label: "Sứ trắng mặc định", css: "" },
   {
     id: "delft-mist",
     label: "Men xanh Delft nhẹ",
@@ -39,18 +41,32 @@ export const ORBIT_CHAT_THEMES: ChatThemePreset[] = [
 
 export const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
 
+function extractConversationId(data: unknown): string {
+  if (typeof data === "string" && data) return data;
+  if (data && typeof data === "object" && "id" in data) {
+    const id = (data as { id?: unknown }).id;
+    if (typeof id === "string" && id) return id;
+  }
+  if (Array.isArray(data) && data.length > 0) {
+    return extractConversationId(data[0]);
+  }
+  throw new Error("Không nhận được mã cuộc trò chuyện.");
+}
+
 export function getChatBackgroundStyle(
-  themeBg?: string | null
+  wallpaper?: string | null
 ): React.CSSProperties {
-  if (!themeBg) return {};
-  if (themeBg.startsWith("http://") || themeBg.startsWith("https://")) {
+  if (!wallpaper || wallpaper === "default" || wallpaper === "porcelain") {
+    return {};
+  }
+  if (wallpaper.startsWith("http://") || wallpaper.startsWith("https://")) {
     return {
-      backgroundImage: `url(${themeBg})`,
+      backgroundImage: `url(${wallpaper})`,
       backgroundSize: "cover",
       backgroundPosition: "center",
     };
   }
-  const preset = ORBIT_CHAT_THEMES.find((t) => t.id === themeBg);
+  const preset = ORBIT_CHAT_THEMES.find((t) => t.id === wallpaper);
   if (preset && preset.css) {
     return { backgroundImage: preset.css };
   }
@@ -69,18 +85,22 @@ export async function listMyConversations(
   const convIds = (myMemberships ?? []).map((m) => m.conversation_id as string);
   if (convIds.length === 0) return [];
 
-  const [{ data: convs, error: convErr }, { data: allMembers, error: allMemErr }] =
-    await Promise.all([
-      supabase
-        .from("conversations")
-        .select("*")
-        .in("id", convIds)
-        .order("updated_at", { ascending: false }),
-      supabase
-        .from("conversation_members")
-        .select("conversation_id, user_id, role, last_read_at, joined_at")
-        .in("conversation_id", convIds),
-    ]);
+  const [
+    { data: convs, error: convErr },
+    { data: allMembers, error: allMemErr },
+  ] = await Promise.all([
+    supabase
+      .from("conversations")
+      .select(
+        "id, name, is_group, avatar_url, wallpaper, invite_code, created_by, last_message_text, last_message_at, streak_days, last_streak_date, created_at"
+      )
+      .in("id", convIds)
+      .order("last_message_at", { ascending: false }),
+    supabase
+      .from("conversation_members")
+      .select("conversation_id, user_id, user_email, role, joined_at")
+      .in("conversation_id", convIds),
+  ]);
 
   if (convErr) throw new Error(convErr.message);
   if (allMemErr) throw new Error(allMemErr.message);
@@ -91,34 +111,16 @@ export async function listMyConversations(
   const { data: profiles } = memberIds.length
     ? await supabase
         .from("profiles")
-        .select("id, username, avatar_url")
-        .in("id", memberIds)
+        .select("user_id, username, avatar_url")
+        .in("user_id", memberIds)
     : { data: [] };
 
-  const profileMap = new Map<
-    string,
-    { username: string | null; avatar_url: string | null }
-  >();
+  const profileMap = new Map<string, { username: string; avatar_url: string }>();
   for (const p of profiles ?? []) {
-    profileMap.set(p.id as string, {
-      username: (p.username as string | null) ?? null,
-      avatar_url: (p.avatar_url as string | null) ?? null,
+    profileMap.set(p.user_id as string, {
+      username: (p.username as string) || "",
+      avatar_url: (p.avatar_url as string) || "",
     });
-  }
-
-  // Fetch latest messages across conversations in a single query
-  const { data: recentMsgs } = await supabase
-    .from("messages")
-    .select("*")
-    .in("conversation_id", convIds)
-    .order("created_at", { ascending: false })
-    .limit(Math.max(50, convIds.length * 4));
-
-  const lastMsgMap = new Map<string, Message>();
-  for (const msg of (recentMsgs ?? []) as Message[]) {
-    if (!lastMsgMap.has(msg.conversation_id)) {
-      lastMsgMap.set(msg.conversation_id, msg);
-    }
   }
 
   const membersByConv = new Map<string, ConversationMember[]>();
@@ -130,11 +132,11 @@ export async function listMyConversations(
     list.push({
       conversation_id: cid,
       user_id: uid,
+      user_email: (raw.user_email as string) || "",
       role: (raw.role as "admin" | "member") ?? "member",
-      last_read_at: raw.last_read_at as string,
       joined_at: raw.joined_at as string,
-      username: prof?.username ?? null,
-      avatar_url: prof?.avatar_url ?? null,
+      username: prof?.username || "",
+      avatar_url: prof?.avatar_url || "",
     });
     membersByConv.set(cid, list);
   }
@@ -142,7 +144,6 @@ export async function listMyConversations(
   return ((convs ?? []) as Conversation[]).map((c) => ({
     ...c,
     members: membersByConv.get(c.id) ?? [],
-    last_message: lastMsgMap.get(c.id) ?? null,
   }));
 }
 
@@ -168,21 +169,32 @@ export async function fetchMessages(
   const msgs = ((data ?? []) as Message[]).reverse();
   if (msgs.length === 0) return [];
 
-  const msgIds = msgs.map((m) => m.id);
-  const { data: reactions } = await supabase
-    .from("message_reactions")
-    .select("*")
-    .in("message_id", msgIds);
-
+  // Load reactions gracefully (won't fail if message_reactions table hasn't been created yet)
   const reactMap = new Map<string, MessageReaction[]>();
-  for (const r of (reactions ?? []) as MessageReaction[]) {
-    const list = reactMap.get(r.message_id) ?? [];
-    list.push(r);
-    reactMap.set(r.message_id, list);
+  try {
+    const msgIds = msgs.map((m) => m.id);
+    const { data: reactions, error: reactErr } = await supabase
+      .from("message_reactions")
+      .select("id, message_id, user_id, emoji, created_at")
+      .in("message_id", msgIds);
+
+    if (!reactErr && reactions) {
+      for (const r of reactions as MessageReaction[]) {
+        const list = reactMap.get(r.message_id) ?? [];
+        list.push(r);
+        reactMap.set(r.message_id, list);
+      }
+    }
+  } catch {
+    // ignore optional reactions table absence
   }
 
   return msgs.map((m) => ({
     ...m,
+    content: m.content ?? "",
+    image_url: m.image_url ?? "",
+    audio_url: m.audio_url ?? "",
+    sender_name: m.sender_name ?? "",
     reactions: reactMap.get(m.id) ?? [],
   }));
 }
@@ -190,39 +202,60 @@ export async function fetchMessages(
 export async function sendMessage(params: {
   conversationId: string;
   senderId: string;
+  senderName?: string;
   content?: string | null;
   imageUrl?: string | null;
   audioUrl?: string | null;
   replyToId?: string | null;
   disappearMinutes?: number | null;
 }): Promise<Message> {
-  const expiresAt =
+  const vanishAt =
     params.disappearMinutes && params.disappearMinutes > 0
       ? new Date(Date.now() + params.disappearMinutes * 60_000).toISOString()
       : null;
 
-  const { data, error } = await supabase
+  const basePayload = {
+    conversation_id: params.conversationId,
+    sender_id: params.senderId,
+    sender_name: params.senderName?.trim() || "",
+    content: params.content?.trim() || "",
+    image_url: params.imageUrl?.trim() || "",
+    audio_url: params.audioUrl?.trim() || "",
+    vanish_at: vanishAt,
+  };
+
+  // Try with reply_to_id if replying; retry cleanly without it if DB hasn't added reply_to_id column yet
+  const payloadWithReply = params.replyToId
+    ? { ...basePayload, reply_to_id: params.replyToId }
+    : basePayload;
+
+  let res = await supabase
     .from("messages")
-    .insert({
-      conversation_id: params.conversationId,
-      sender_id: params.senderId,
-      content: params.content?.trim() || null,
-      image_url: params.imageUrl || null,
-      audio_url: params.audioUrl || null,
-      reply_to_id: params.replyToId || null,
-      expires_at: expiresAt,
-    })
+    .insert(payloadWithReply)
     .select("*")
     .single();
 
-  if (error) throw new Error(`Gửi tin nhắn thất bại: ${error.message}`);
+  if (res.error && params.replyToId && res.error.message.includes("reply_to_id")) {
+    res = await supabase
+      .from("messages")
+      .insert(basePayload)
+      .select("*")
+      .single();
+  }
 
-  await supabase
-    .from("conversations")
-    .update({ updated_at: new Date().toISOString() })
-    .eq("id", params.conversationId);
+  if (res.error || !res.data) {
+    throw new Error(`Gửi tin nhắn thất bại: ${res.error?.message || "Lỗi không xác định"}`);
+  }
 
-  return { ...(data as Message), reactions: [] };
+  const msg = res.data as Message;
+  return {
+    ...msg,
+    content: msg.content ?? "",
+    image_url: msg.image_url ?? "",
+    audio_url: msg.audio_url ?? "",
+    sender_name: msg.sender_name ?? "",
+    reactions: [],
+  };
 }
 
 export async function toggleReaction(
@@ -230,7 +263,7 @@ export async function toggleReaction(
   userId: string,
   emoji: string,
   existing?: MessageReaction[]
-): Promise<void> {
+): Promise<boolean> {
   const mine = (existing ?? []).find(
     (r) => r.user_id === userId && r.emoji === emoji
   );
@@ -239,94 +272,128 @@ export async function toggleReaction(
       .from("message_reactions")
       .delete()
       .eq("id", mine.id);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error("Hãy chạy orbit_schema.sql trên Supabase để bật thả cảm xúc.");
+    return false;
   } else {
     const { error } = await supabase
       .from("message_reactions")
       .insert({ message_id: messageId, user_id: userId, emoji });
-    if (error) throw new Error(error.message);
+    if (error) throw new Error("Hãy chạy orbit_schema.sql trên Supabase để bật thả cảm xúc.");
+    return true;
   }
 }
 
 export async function startDirectChat(targetEmail: string): Promise<string> {
   const clean = targetEmail.trim().toLowerCase();
-  const first = await supabase.rpc("start_direct_chat", {
+
+  // Live Supabase signature: start_direct_chat(p_target_email text) returns conversations row
+  const primary = await supabase.rpc("start_direct_chat", {
+    p_target_email: clean,
+  });
+  if (!primary.error && primary.data) {
+    return extractConversationId(primary.data);
+  }
+
+  const alt = await supabase.rpc("start_direct_chat", {
     target_email: clean,
   });
-  if (!first.error && first.data) return first.data as string;
-
-  const second = await supabase.rpc("start_direct_chat", {
-    p_other_email: clean,
-  });
-  if (!second.error && second.data) return second.data as string;
+  if (!alt.error && alt.data) {
+    return extractConversationId(alt.data);
+  }
 
   throw new Error(
-    first.error?.message || second.error?.message || "Không tìm thấy người dùng với email này."
+    primary.error?.message ||
+      alt.error?.message ||
+      "Không tìm thấy tài khoản với email này."
   );
 }
 
-export async function createGroupChat(
-  groupName: string,
-  memberEmails: string[] = [],
-  creatorId?: string
-): Promise<string> {
-  const cleanName = groupName.trim();
-  const cleanEmails = memberEmails
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-
-  // Try RPC signatures first
-  const first = await supabase.rpc("create_group_chat", {
-    group_name: cleanName,
-    member_emails: cleanEmails,
-  });
-  if (!first.error && first.data) return first.data as string;
-
-  const second = await supabase.rpc("create_group_chat", {
-    p_name: cleanName,
-    p_member_emails: cleanEmails,
-  });
-  if (!second.error && second.data) return second.data as string;
-
-  // Fallback: create group directly via tables (works even if RPC signature differs)
-  const uid = creatorId || (await supabase.auth.getUser()).data.user?.id;
-  if (!uid) throw new Error("Bạn cần đăng nhập để tạo nhóm.");
+export async function createGroupChat(params: {
+  groupName: string;
+  creatorId: string;
+  creatorEmail?: string | null;
+  memberUserIds?: string[];
+  memberEmails?: string[];
+}): Promise<string> {
+  const cleanName = params.groupName.trim();
+  if (!cleanName) throw new Error("Vui lòng nhập tên nhóm.");
 
   const { data: conv, error: convErr } = await supabase
     .from("conversations")
     .insert({
       is_group: true,
       name: cleanName,
-      created_by: uid,
+      avatar_url: "",
+      wallpaper: "default",
+      created_by: params.creatorId,
     })
     .select("id")
     .single();
 
   if (convErr || !conv) {
-    throw new Error(
-      convErr?.message || first.error?.message || "Không thể tạo nhóm."
-    );
+    throw new Error(convErr?.message || "Không thể tạo nhóm mới.");
   }
 
+  const convId = conv.id as string;
+
   const { error: memErr } = await supabase.from("conversation_members").insert({
-    conversation_id: conv.id,
-    user_id: uid,
+    conversation_id: convId,
+    user_id: params.creatorId,
+    user_email: params.creatorEmail || "",
     role: "admin",
   });
   if (memErr) throw new Error(memErr.message);
 
-  return conv.id as string;
+  // Invite selected friends by userId
+  const invitedSet = new Set<string>([params.creatorId]);
+  for (const uid of params.memberUserIds ?? []) {
+    if (invitedSet.has(uid)) continue;
+    invitedSet.add(uid);
+    try {
+      await inviteUserToConversation(convId, uid);
+    } catch {
+      // keep group created even if one invite fails
+    }
+  }
+
+  // Resolve any manually entered emails via discover_users and invite them
+  const emails = (params.memberEmails ?? [])
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (emails.length > 0) {
+    for (const email of emails) {
+      try {
+        const matches = await discoverUsers(email);
+        const exact = matches.find((u) => u.email.toLowerCase() === email);
+        if (exact && !invitedSet.has(exact.user_id)) {
+          invitedSet.add(exact.user_id);
+          await inviteUserToConversation(convId, exact.user_id);
+        }
+      } catch {
+        // skip unmatched email silently
+      }
+    }
+  }
+
+  return convId;
 }
 
 export async function updateConversation(
   conversationId: string,
-  updates: { name?: string | null; avatar_url?: string | null; theme_bg?: string | null }
+  updates: { name?: string; avatar_url?: string; wallpaper?: string }
 ): Promise<Conversation> {
+  const payload: Record<string, string> = {};
+  if (updates.name !== undefined) payload.name = updates.name.trim();
+  if (updates.avatar_url !== undefined) payload.avatar_url = updates.avatar_url;
+  if (updates.wallpaper !== undefined) payload.wallpaper = updates.wallpaper || "default";
+
   const { data, error } = await supabase
     .from("conversations")
-    .update({ ...updates, updated_at: new Date().toISOString() })
+    .update(payload)
     .eq("id", conversationId)
-    .select("*")
+    .select(
+      "id, name, is_group, avatar_url, wallpaper, invite_code, created_by, last_message_text, last_message_at, streak_days, last_streak_date, created_at"
+    )
     .single();
 
   if (error) throw new Error(error.message);
@@ -345,17 +412,6 @@ export async function leaveConversation(
   if (error) throw new Error(error.message);
 }
 
-export async function markConversationRead(
-  conversationId: string,
-  userId: string
-): Promise<void> {
-  await supabase
-    .from("conversation_members")
-    .update({ last_read_at: new Date().toISOString() })
-    .eq("conversation_id", conversationId)
-    .eq("user_id", userId);
-}
-
 export function getConversationTitle(
   conv: ConversationWithDetails,
   myUserId: string
@@ -363,7 +419,7 @@ export function getConversationTitle(
   if (conv.is_group) return conv.name?.trim() || "Nhóm Orbit";
   const other = conv.members.find((m) => m.user_id !== myUserId);
   if (other?.username?.trim()) return other.username.trim();
-  if (other?.email) return other.email.split("@")[0];
+  if (other?.user_email) return other.user_email.split("@")[0];
   return conv.name?.trim() || "Cuộc trò chuyện";
 }
 
@@ -371,7 +427,7 @@ export function getConversationAvatar(
   conv: ConversationWithDetails,
   myUserId: string
 ): string | null {
-  if (conv.is_group) return conv.avatar_url;
+  if (conv.is_group) return conv.avatar_url || null;
   const other = conv.members.find((m) => m.user_id !== myUserId);
-  return other?.avatar_url ?? conv.avatar_url ?? null;
+  return other?.avatar_url || conv.avatar_url || null;
 }

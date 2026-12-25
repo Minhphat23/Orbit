@@ -1,25 +1,49 @@
 import { supabase } from "@/lib/supabase";
 import type { DiscoverableUser, Friendship } from "@/types/orbit";
 
+function extractConversationId(data: unknown): string {
+  if (typeof data === "string" && data) return data;
+  if (data && typeof data === "object" && "id" in data) {
+    const id = (data as { id?: unknown }).id;
+    if (typeof id === "string" && id) return id;
+  }
+  if (Array.isArray(data) && data.length > 0) {
+    return extractConversationId(data[0]);
+  }
+  throw new Error("Không nhận được mã cuộc trò chuyện từ máy chủ.");
+}
+
 export async function discoverUsers(
   query = ""
 ): Promise<DiscoverableUser[]> {
   const q = query.trim();
 
-  // Try Orbit v1 parameter name first, then legacy p_query, then direct profiles fallback
-  const first = await supabase.rpc("discover_users", { search_query: q });
-  if (!first.error) {
-    return (first.data ?? []) as DiscoverableUser[];
+  // Live Supabase signature: discover_users(p_query text default '')
+  const primary = await supabase.rpc("discover_users", { p_query: q });
+  if (!primary.error) {
+    return ((primary.data ?? []) as DiscoverableUser[]).map((u) => ({
+      user_id: u.user_id,
+      email: u.email || "",
+      username: u.username || (u.email ? u.email.split("@")[0] : "Người dùng Orbit"),
+      avatar_url: u.avatar_url || "",
+    }));
   }
 
-  const second = await supabase.rpc("discover_users", { p_query: q });
-  if (!second.error) {
-    return (second.data ?? []) as DiscoverableUser[];
+  // Fallback if search_query signature is installed instead
+  const alt = await supabase.rpc("discover_users", { search_query: q });
+  if (!alt.error) {
+    return ((alt.data ?? []) as DiscoverableUser[]).map((u) => ({
+      user_id: u.user_id,
+      email: u.email || "",
+      username: u.username || (u.email ? u.email.split("@")[0] : "Người dùng Orbit"),
+      avatar_url: u.avatar_url || "",
+    }));
   }
 
+  // Safe table fallback using profiles.user_id
   let profQuery = supabase
     .from("profiles")
-    .select("id, username, avatar_url")
+    .select("user_id, username, avatar_url")
     .limit(40);
   if (q) {
     profQuery = profQuery.ilike("username", `%${q}%`);
@@ -28,9 +52,9 @@ export async function discoverUsers(
   if (profErr) throw new Error(profErr.message);
 
   return (profs ?? []).map((p) => ({
-    user_id: p.id as string,
-    username: (p.username as string | null) || "Người dùng Orbit",
-    avatar_url: (p.avatar_url as string | null) ?? null,
+    user_id: p.user_id as string,
+    username: (p.username as string) || "Người dùng Orbit",
+    avatar_url: (p.avatar_url as string) || "",
     email: "",
   }));
 }
@@ -38,7 +62,7 @@ export async function discoverUsers(
 export async function listMyFriendships(userId: string): Promise<Friendship[]> {
   const { data, error } = await supabase
     .from("friendships")
-    .select("*")
+    .select("id, requester_id, addressee_id, status, created_at")
     .or(`requester_id.eq.${userId},addressee_id.eq.${userId}`)
     .order("created_at", { ascending: false });
 
@@ -57,7 +81,7 @@ export async function sendFriendRequest(
       addressee_id: addresseeId,
       status: "pending",
     })
-    .select("*")
+    .select("id, requester_id, addressee_id, status, created_at")
     .single();
 
   if (error) throw new Error(error.message);
@@ -71,7 +95,7 @@ export async function acceptFriendRequest(
     .from("friendships")
     .update({ status: "accepted" })
     .eq("id", friendshipId)
-    .select("*")
+    .select("id, requester_id, addressee_id, status, created_at")
     .single();
 
   if (error) throw new Error(error.message);
@@ -90,19 +114,43 @@ export async function inviteUserToConversation(
   conversationId: string,
   targetUserId: string
 ): Promise<void> {
-  const { error } = await supabase.rpc("invite_user_to_conversation", {
+  // Live Supabase signature: invite_user_to_conversation(p_conv_id uuid, p_target_user_id uuid)
+  const primary = await supabase.rpc("invite_user_to_conversation", {
+    p_conv_id: conversationId,
+    p_target_user_id: targetUserId,
+  });
+  if (!primary.error) return;
+
+  const alt = await supabase.rpc("invite_user_to_conversation", {
     p_conversation_id: conversationId,
     p_target_user_id: targetUserId,
   });
-  if (error) throw new Error(error.message);
+  if (alt.error) {
+    throw new Error(primary.error.message || alt.error.message);
+  }
 }
 
 export async function startDirectChatById(
   targetUserId: string
 ): Promise<string> {
-  const { data, error } = await supabase.rpc("start_direct_chat_by_id", {
+  // Live Supabase signature: start_direct_chat_by_id(p_target_user_id uuid) returns conversations row
+  const primary = await supabase.rpc("start_direct_chat_by_id", {
+    p_target_user_id: targetUserId,
+  });
+  if (!primary.error && primary.data) {
+    return extractConversationId(primary.data);
+  }
+
+  const alt = await supabase.rpc("start_direct_chat_by_id", {
     target_user_id: targetUserId,
   });
-  if (error) throw new Error(error.message);
-  return data as string;
+  if (!alt.error && alt.data) {
+    return extractConversationId(alt.data);
+  }
+
+  throw new Error(
+    primary.error?.message ||
+      alt.error?.message ||
+      "Không thể mở cuộc trò chuyện."
+  );
 }

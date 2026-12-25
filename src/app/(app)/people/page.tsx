@@ -24,6 +24,7 @@ export default function PeoplePage() {
   const [tab, setTab] = useState<PeopleTab>("friends");
   const [query, setQuery] = useState("");
   const [users, setUsers] = useState<DiscoverableUser[]>([]);
+  const [directory, setDirectory] = useState<DiscoverableUser[]>([]);
   const [friendships, setFriendships] = useState<Friendship[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -33,12 +34,14 @@ export default function PeoplePage() {
     async (searchText: string) => {
       if (!userId) return;
       try {
-        const [fList, uList] = await Promise.all([
+        const [fList, uList, allList] = await Promise.all([
           listMyFriendships(userId),
           discoverUsers(searchText),
+          searchText.trim() ? discoverUsers("") : Promise.resolve(null),
         ]);
         setFriendships(fList);
         setUsers(uList);
+        setDirectory(allList ?? uList);
         setError(null);
       } catch (err) {
         setError(
@@ -60,9 +63,10 @@ export default function PeoplePage() {
 
   const userMap = useMemo(() => {
     const map = new Map<string, DiscoverableUser>();
+    for (const u of directory) map.set(u.user_id, u);
     for (const u of users) map.set(u.user_id, u);
     return map;
-  }, [users]);
+  }, [directory, users]);
 
   const acceptedFriends = useMemo(() => {
     if (!userId) return [];

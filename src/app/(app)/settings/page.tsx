@@ -6,6 +6,7 @@ import { Avatar } from "@/components/Avatar";
 import { useOrbit } from "@/components/ThemeProvider";
 import { uploadOrbitImage } from "@/lib/media";
 import { getDisplayName, saveMyProfile } from "@/lib/profile";
+import { getRecentAccounts, saveRecentAccount } from "@/lib/recentAccounts";
 import { isSoundMuted, playClickSound, setSoundMuted } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 
@@ -59,9 +60,21 @@ export default function SettingsPage() {
     try {
       const saved = await saveMyProfile(userId, {
         username,
-        avatar_url: avatarUrl || null,
+        avatar_url: avatarUrl || "",
       });
       setProfile(saved);
+      if (userEmail) {
+        const existingProvider =
+          getRecentAccounts().find((a) => a.email === userEmail)?.provider ??
+          "email";
+        saveRecentAccount({
+          id: userId,
+          email: userEmail,
+          username: getDisplayName(saved, userEmail),
+          avatar_url: saved.avatar_url || null,
+          provider: existingProvider,
+        });
+      }
       setUsernameDraft(null);
       setAvatarDraft(null);
       setBanner({ type: "success", text: "Đã lưu hồ sơ cá nhân." });

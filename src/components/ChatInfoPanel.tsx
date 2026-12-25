@@ -78,7 +78,7 @@ export function ChatInfoPanel({
           )
         );
       } catch {
-        // ignore if friendships not ready yet
+        // ignore if friendships cannot load
       }
     };
 
@@ -127,9 +127,10 @@ export function ChatInfoPanel({
   };
 
   const handleThemeSelect = async (themeId: string) => {
+    setStatus(null);
     try {
       const updated = await updateConversation(conversation.id, {
-        theme_bg: themeId === "porcelain" ? null : themeId,
+        wallpaper: themeId,
       });
       onUpdated(updated);
     } catch (err) {
@@ -146,7 +147,7 @@ export function ChatInfoPanel({
     try {
       const url = await uploadOrbitImage(userId, "backgrounds", file);
       const updated = await updateConversation(conversation.id, {
-        theme_bg: url,
+        wallpaper: url,
       });
       onUpdated(updated);
       setStatus("Đã đổi ảnh nền khung chat.");
@@ -270,9 +271,10 @@ export function ChatInfoPanel({
           </div>
           <div className="grid grid-cols-2 gap-2">
             {ORBIT_CHAT_THEMES.map((preset) => {
+              const currentBg = conversation.wallpaper || "default";
               const active =
-                (preset.id === "porcelain" && !conversation.theme_bg) ||
-                conversation.theme_bg === preset.id;
+                currentBg === preset.id ||
+                (preset.id === "default" && currentBg === "porcelain");
               return (
                 <button
                   key={preset.id}
@@ -340,23 +342,31 @@ export function ChatInfoPanel({
             Thành viên ({conversation.members.length})
           </span>
           <div className="space-y-1.5">
-            {conversation.members.map((m) => (
-              <div
-                key={m.user_id}
-                className="flex items-center gap-2.5 rounded-xl px-2 py-1.5"
-              >
-                <Avatar src={m.avatar_url} name={m.username || "O"} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-medium text-ink">
-                    {m.username || "Thành viên Orbit"}
-                    {m.user_id === userId ? " (Bạn)" : ""}
-                  </p>
-                  {m.role === "admin" && conversation.is_group && (
-                    <p className="text-[11px] text-stone-blue">Quản trị viên</p>
-                  )}
+            {conversation.members.map((m) => {
+              const memberLabel =
+                m.username?.trim() ||
+                m.user_email?.split("@")[0] ||
+                "Thành viên Orbit";
+              return (
+                <div
+                  key={m.user_id}
+                  className="flex items-center gap-2.5 rounded-xl px-2 py-1.5"
+                >
+                  <Avatar src={m.avatar_url} name={memberLabel} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-ink">
+                      {memberLabel}
+                      {m.user_id === userId ? " (Bạn)" : ""}
+                    </p>
+                    {m.role === "admin" && conversation.is_group && (
+                      <p className="text-[11px] text-stone-blue">
+                        Quản trị viên
+                      </p>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

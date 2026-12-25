@@ -67,7 +67,15 @@ export async function uploadVoiceNote(
   if (blob.size > 4 * 1024 * 1024) {
     throw new Error("Tin nhắn thoại quá lớn (tối đa 4MB).");
   }
-  const mime = blob.type || "audio/webm";
+  const rawMime = (blob.type || "audio/webm").split(";")[0].trim().toLowerCase();
+  const allowedAudio = new Set([
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg",
+    "audio/mpeg",
+    "audio/wav",
+  ]);
+  const mime = allowedAudio.has(rawMime) ? rawMime : "audio/webm";
   const ext = mime.includes("mp4")
     ? "m4a"
     : mime.includes("ogg")
