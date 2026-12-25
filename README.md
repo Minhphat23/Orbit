@@ -36,3 +36,8 @@ Mở `http://localhost:3000`.
 1. Đẩy thư mục này lên GitHub (không đẩy `.env.local`).
 2. Import repo tại [vercel.com](https://vercel.com), thêm 3 biến môi trường ở trên và bấm **Deploy**.
 3. Copy link `https://*.vercel.app` dán vào Supabase → **Authentication → URL Configuration → Site URL**.
+
+## 4. Tải file Android `.apk` miễn phí (không cần cài Android Studio)
+1. Vào GitHub repo của bạn → tab **Actions → Build Kabanio Android APK → Run workflow**.
+2. Chờ ~2 phút chạy xong → kéo xuống mục **Artifacts** → tải **`Kabanio-Android-APK`** (chứa file `Kabanio.apk`).
+3. Gửi `Kabanio.apk` sang điện thoại Android và bấm cài đặt! App tự đồng bộ mọi cập nhật mới từ Vercel.

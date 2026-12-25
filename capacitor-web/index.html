@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kabanio</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: linear-gradient(135deg, #e0e7ff, #f0f9ff, #fae8ff);
+        color: #0f172a;
+        padding: 24px;
+        text-align: center;
+      }
+      .card {
+        max-width: 360px;
+        background: rgba(255, 255, 255, 0.85);
+        border-radius: 24px;
+        padding: 28px 22px;
+        box-shadow: 0 16px 40px rgba(31, 38, 135, 0.12);
+      }
+      button {
+        margin-top: 16px;
+        border: none;
+        border-radius: 12px;
+        background: #4f46e5;
+        color: #fff;
+        font-weight: 600;
+        padding: 10px 20px;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>Kabanio</h2>
+      <p>Không có kết nối mạng. Hãy bật Wi-Fi hoặc 4G rồi thử lại nhé.</p>
+      <button onclick="window.location.href='https://kabanio-nif2.vercel.app'">
+        Thử kết nối lại
+      </button>
+    </div>
+  </body>
+</html>
