@@ -2,7 +2,7 @@
 // Whenever new features ship in future versions, update APP_VERSION & APP_FEATURES_GUIDE here
 // and the AI chatbot automatically knows everything about the latest release.
 
-export const APP_VERSION = "v4.2";
+export const APP_VERSION = "v5.0";
 
 export const APP_FEATURES_GUIDE = `
 TỔNG QUAN ỨNG DỤNG KABANIO (${APP_VERSION}):
@@ -65,4 +65,10 @@ Kabanio là web/app quản lý công việc, đồ án nhóm và trợ lý học
 - Trưởng nhóm có thể chuyển nhượng quyền Trưởng nhóm ("👑 Nhượng Trưởng nhóm") cho thành viên khác trong cửa sổ Bầu phó nhóm.
 - Âm thanh tương tác nhẹ kiểu iOS (bấm tab, hoàn thành việc, chuông hết Pomodoro, cảnh báo SOS) kèm nút bật/tắt loa (🔊/🔇) trên thanh Navbar.
 - Lịch sử trò chuyện với Linh vật AI được lưu lại không mất khi tải lại trang, và có bảng Thành tích cá nhân ở trang "Việc của tôi".
+
+10. CẬP NHẬT KABANIO v5.0 (HƯỚNG B — TRẢI NGHIỆM APP THẬT):
+- Ảnh nền Liquid Glass cá nhân: trong Cá nhân hóa (/projects/settings), tải bất kỳ ảnh nền yêu thích nào + thanh trượt chỉnh độ mờ kính (lưu riêng trên từng thiết bị).
+- Thả cảm xúc (🔥, 👏, ❤️) ngay trên các công việc đã hoàn thành ở cột Đã xong và gợi ý @tag đồng đội trong phần bình luận.
+- Chuông Thông báo toàn cục (🔔) trên Navbar: gom mọi hoạt động mới nhất từ tất cả các dự án vào 1 chỗ duy nhất.
+- Chế độ Soi hướng dẫn (bấm phím "/" hoặc nút "?" trên Navbar): rê chuột/chạm vào bất kỳ nút nào trên web để xem giải thích ngắn gọn (bấm ESC để thoát).
 `.trim();

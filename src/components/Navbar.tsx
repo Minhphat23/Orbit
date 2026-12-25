@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import React, { useState } from "react";
+import { GlobalNotificationsBell } from "@/components/GlobalNotificationsBell";
+import { INSPECTOR_TOGGLE_EVENT } from "@/components/InspectorMode";
 import { THEME_OPTIONS } from "@/lib/profile";
 import { isSoundMuted, playClick, setSoundMuted } from "@/lib/sounds";
 import { getUserLevelBadge } from "@/lib/v3";
@@ -117,6 +119,20 @@ export const Navbar: React.FC<NavbarProps> = ({
               ))}
             </select>
           )}
+
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(new Event(INSPECTOR_TOGGLE_EVENT))
+            }
+            title="Chế độ Soi hướng dẫn (bấm phím /)"
+            aria-label="Chế độ Soi hướng dẫn"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white/70 text-xs font-bold text-indigo-700 transition hover:bg-white"
+          >
+            ?
+          </button>
+
+          <GlobalNotificationsBell />
 
           <button
             type="button"

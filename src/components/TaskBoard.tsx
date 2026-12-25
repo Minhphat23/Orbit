@@ -4,6 +4,12 @@ import React, { useMemo, useState } from "react";
 import { CountdownBadge } from "@/components/CountdownBadge";
 import { PriorityBadge } from "@/components/StatusBadge";
 import { getDisplayName } from "@/lib/profile";
+import { playClick } from "@/lib/sounds";
+import {
+  REACTION_EMOJIS,
+  type ReactionEmoji,
+  type TaskReactionSummary,
+} from "@/lib/v5";
 import {
   ProjectMember,
   Task,
@@ -20,6 +26,8 @@ export interface TaskBoardProps {
   onStatusChange: (taskId: string, status: TaskStatus) => Promise<void>;
   onSelectTask: (task: Task) => void;
   onToggleSos?: (taskId: string, nextSos: boolean) => Promise<void>;
+  reactionsMap?: Record<string, TaskReactionSummary[]>;
+  onToggleReaction?: (taskId: string, emoji: ReactionEmoji) => Promise<void>;
 }
 
 const COLUMNS: { status: TaskStatus; title: string; accent: string }[] = [
@@ -56,8 +64,11 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
   onStatusChange,
   onSelectTask,
   onToggleSos,
+  reactionsMap = {},
+  onToggleReaction,
 }) => {
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [reactingKey, setReactingKey] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<TaskStatus | null>(null);
 
@@ -93,6 +104,22 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
       await onToggleSos(taskId, nextSos);
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const handleReactionToggle = async (
+    taskId: string,
+    emoji: ReactionEmoji
+  ) => {
+    if (!onToggleReaction) return;
+    const key = `${taskId}:${emoji}`;
+    if (reactingKey === key) return;
+    playClick();
+    setReactingKey(key);
+    try {
+      await onToggleReaction(taskId, emoji);
+    } finally {
+      setReactingKey(null);
     }
   };
 
@@ -325,6 +352,45 @@ export const TaskBoard: React.FC<TaskBoardProps> = ({
                           </select>
                         </div>
                       </div>
+
+                      {task.status === "done" && onToggleReaction && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2">
+                          {REACTION_EMOJIS.map((emoji) => {
+                            const summary = (
+                              reactionsMap[task.id] ?? []
+                            ).find((item) => item.emoji === emoji);
+                            const count = summary?.count ?? 0;
+                            const mine = Boolean(summary?.mine);
+                            const isPending =
+                              reactingKey === `${task.id}:${emoji}`;
+
+                            return (
+                              <button
+                                key={emoji}
+                                type="button"
+                                disabled={isPending}
+                                onClick={() =>
+                                  void handleReactionToggle(task.id, emoji)
+                                }
+                                aria-pressed={mine}
+                                aria-label={`Thả cảm xúc ${emoji}`}
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-all duration-150 hover:scale-105 active:scale-90 disabled:opacity-60 ${
+                                  mine
+                                    ? "border-indigo-300 bg-indigo-50 text-indigo-700 ring-1 ring-amber-300/80"
+                                    : "border-gray-200 bg-gray-50/80 text-gray-600 hover:border-indigo-200 hover:bg-indigo-50/40"
+                                }`}
+                              >
+                                <span className="leading-none">{emoji}</span>
+                                {count > 0 && (
+                                  <span className="text-[11px] font-semibold tabular-nums">
+                                    {count}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </article>
                   );
                 })

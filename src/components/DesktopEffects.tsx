@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { WALLPAPER_EVENT, getSavedWallpaper } from "@/lib/v5";
 
 const DESKTOP_FX_QUERY =
   "(hover: hover) and (min-width: 768px) and (prefers-reduced-motion: no-preference)";
@@ -9,6 +10,14 @@ const GLASS_CARD_SELECTOR =
   ".glass-surface, article.rounded-2xl, article.rounded-lg, section.rounded-2xl";
 
 export function DesktopEffects() {
+  const [wallpaper, setWallpaper] = useState(() => getSavedWallpaper());
+
+  useEffect(() => {
+    const syncWallpaper = () => setWallpaper(getSavedWallpaper());
+    window.addEventListener(WALLPAPER_EVENT, syncWallpaper);
+    return () => window.removeEventListener(WALLPAPER_EVENT, syncWallpaper);
+  }, []);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!window.matchMedia(DESKTOP_FX_QUERY).matches) return;
@@ -105,7 +114,21 @@ export function DesktopEffects() {
     };
   }, []);
 
-  return <div aria-hidden="true" className="glass-ambient-bg no-print" />;
+  return (
+    <>
+      <div aria-hidden="true" className="glass-ambient-bg no-print" />
+      {wallpaper.dataUrl && (
+        <div
+          aria-hidden="true"
+          className="glass-custom-photo-bg no-print"
+          style={{
+            backgroundImage: `url(${wallpaper.dataUrl})`,
+            filter: `blur(${wallpaper.blurPx}px)`,
+          }}
+        />
+      )}
+    </>
+  );
 }
 
 export default DesktopEffects;

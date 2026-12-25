@@ -417,3 +417,47 @@ body {
     100% { transform: translate(-50%, -50%) scale(2.8); opacity: 0; }
   }
 }
+
+/* Personal Custom Photo Wallpaper Layer (local-only per device) */
+.glass-custom-photo-bg {
+  position: fixed;
+  inset: -16px;
+  z-index: -1;
+  pointer-events: none;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transition: filter 0.25s ease, opacity 0.3s ease;
+}
+
+.glass-custom-photo-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+}
+
+[data-theme="midnight-dark"] .glass-custom-photo-bg::after {
+  background: linear-gradient(
+    180deg,
+    rgba(6, 9, 20, 0.48) 0%,
+    rgba(6, 9, 20, 0.58) 100%
+  );
+}
+
+/* Interactive `/` Inspector Mode Highlight */
+body.inspector-active,
+body.inspector-active * {
+  cursor: help !important;
+}
+
+.inspector-highlight {
+  outline: 2.5px solid #6366f1 !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 6px rgba(99, 102, 241, 0.22) !important;
+  transition: outline 0.12s ease, box-shadow 0.12s ease;
+}

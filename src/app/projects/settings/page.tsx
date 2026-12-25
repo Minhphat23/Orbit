@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import Link from "next/link";
 import { useTheme } from "@/components/ThemeProvider";
 import {
@@ -13,6 +13,13 @@ import {
   saveMyProfile,
   uploadUserImage,
 } from "@/lib/profile";
+import {
+  WALLPAPER_EVENT,
+  clearWallpaper,
+  compressWallpaperFile,
+  getSavedWallpaper,
+  saveWallpaper,
+} from "@/lib/v5";
 import type { MascotTone, ThemeId } from "@/types/database";
 
 type BannerState = {
@@ -44,7 +51,15 @@ export default function ProjectSettingsPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingMascot, setUploadingMascot] = useState(false);
   const [savingMascot, setSavingMascot] = useState(false);
+  const [wallpaper, setWallpaper] = useState(() => getSavedWallpaper());
+  const [uploadingWallpaper, setUploadingWallpaper] = useState(false);
   const [banner, setBanner] = useState<BannerState>(null);
+
+  useEffect(() => {
+    const syncWallpaper = () => setWallpaper(getSavedWallpaper());
+    window.addEventListener(WALLPAPER_EVENT, syncWallpaper);
+    return () => window.removeEventListener(WALLPAPER_EVENT, syncWallpaper);
+  }, []);
 
   const username =
     usernameDraft ??
@@ -198,6 +213,63 @@ export default function ProjectSettingsPage() {
     } finally {
       setSavingMascot(false);
     }
+  };
+
+  const handleWallpaperUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setUploadingWallpaper(true);
+    setBanner({ type: "loading", text: "Đang xử lý và nén ảnh nền..." });
+    try {
+      const dataUrl = await compressWallpaperFile(file);
+      saveWallpaper(dataUrl, wallpaper.blurPx);
+      setWallpaper((prev) => ({ ...prev, dataUrl }));
+      setBanner({
+        type: "success",
+        text: "Đã cập nhật ảnh nền Liquid Glass cá nhân!",
+      });
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Không thể lưu ảnh nền cá nhân.",
+      });
+    } finally {
+      setUploadingWallpaper(false);
+    }
+  };
+
+  const handleWallpaperBlurChange = (nextBlur: number) => {
+    const clamped = Math.max(0, Math.min(24, nextBlur));
+    if (!wallpaper.dataUrl) {
+      setWallpaper((prev) => ({ ...prev, blurPx: clamped }));
+      return;
+    }
+    try {
+      saveWallpaper(wallpaper.dataUrl, clamped);
+      setWallpaper((prev) => ({ ...prev, blurPx: clamped }));
+    } catch (err) {
+      setBanner({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Không thể cập nhật độ mờ ảnh nền.",
+      });
+    }
+  };
+
+  const handleClearWallpaper = () => {
+    clearWallpaper();
+    setWallpaper((prev) => ({ ...prev, dataUrl: "" }));
+    setBanner({
+      type: "success",
+      text: "Đã xóa ảnh nền cá nhân và khôi phục nền mặc định.",
+    });
   };
 
   if (!userId) {
@@ -358,6 +430,92 @@ export default function ProjectSettingsPage() {
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* Section: Ảnh nền Liquid Glass cá nhân */}
+      <section className="glass-surface rounded-2xl p-6">
+        <h2 className="text-lg font-semibold text-slate-900">
+          🖼️ Ảnh nền Liquid Glass cá nhân (lưu riêng trên máy này)
+        </h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Tải ảnh từ thiết bị để làm nền kính mờ cá nhân — được nén gọn và chỉ
+          lưu cục bộ trên trình duyệt này.
+        </p>
+
+        <div className="mt-5 space-y-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex cursor-pointer items-center rounded-xl border border-slate-300 bg-white/70 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-white">
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleWallpaperUpload}
+                disabled={uploadingWallpaper}
+                className="sr-only"
+              />
+              {uploadingWallpaper ? "Đang xử lý ảnh..." : "Chọn ảnh nền"}
+            </label>
+
+            {wallpaper.dataUrl && (
+              <button
+                type="button"
+                onClick={handleClearWallpaper}
+                disabled={uploadingWallpaper}
+                className="rounded-xl border border-rose-200 bg-rose-50/80 px-3.5 py-2 text-sm font-medium text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Xóa ảnh nền
+              </button>
+            )}
+          </div>
+
+          {wallpaper.dataUrl ? (
+            <div className="overflow-hidden rounded-2xl border border-white/60 bg-white/40 p-2">
+              <div className="relative h-36 w-full overflow-hidden rounded-xl">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={wallpaper.dataUrl}
+                  alt="Xem trước ảnh nền Liquid Glass"
+                  className="h-full w-full object-cover transition"
+                  style={{ filter: `blur(${wallpaper.blurPx}px)` }}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-slate-300/80 bg-white/35 px-4 py-5 text-center text-xs text-slate-500">
+              Chưa có ảnh nền cá nhân — đang dùng hiệu ứng nền mặc định.
+            </div>
+          )}
+
+          <div>
+            <div className="flex items-center justify-between text-sm">
+              <label
+                htmlFor="settings-wallpaper-blur"
+                className="font-medium text-slate-700"
+              >
+                Độ mờ ảnh nền
+              </label>
+              <span className="font-semibold text-indigo-700">
+                {wallpaper.blurPx}px
+              </span>
+            </div>
+            <input
+              id="settings-wallpaper-blur"
+              type="range"
+              min={0}
+              max={24}
+              step={1}
+              value={wallpaper.blurPx}
+              onChange={(e) =>
+                handleWallpaperBlurChange(Number(e.target.value))
+              }
+              className="mt-2 w-full accent-indigo-600"
+            />
+            <div className="mt-1 flex justify-between text-[11px] text-slate-500">
+              <span>0px (Rõ nét)</span>
+              <span>12px</span>
+              <span>24px (Mờ sâu)</span>
+            </div>
+          </div>
         </div>
       </section>
 

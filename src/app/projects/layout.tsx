@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import { CommandPalette } from "@/components/CommandPalette";
+import { InspectorMode } from "@/components/InspectorMode";
 import LogoutButton from "@/components/LogoutButton";
 import MascotWidget from "@/components/MascotWidget";
 import { Navbar } from "@/components/Navbar";
@@ -80,6 +81,7 @@ export default function ProjectsLayout({
       />
       <div className="flex-1 pb-24 sm:pb-10">{children}</div>
       <CommandPalette />
+      <InspectorMode />
       <MascotWidget />
       <Suspense fallback={null}>
         <MobileBottomNav />

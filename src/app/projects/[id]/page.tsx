@@ -37,6 +37,14 @@ import { playAlert, playClick, playSuccess } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import { awardUserXp } from "@/lib/v3";
 import {
+  listTasksReactions,
+  REACTION_EMOJIS,
+  toggleTaskReaction,
+  type ReactionEmoji,
+  type TaskReactionRow,
+  type TaskReactionSummary,
+} from "@/lib/v5";
+import {
   Project,
   ProjectMember,
   Task,
@@ -63,6 +71,7 @@ function ProjectDetailContent() {
   const [members, setMembers] = useState<ProjectMember[]>([]);
   const [profilesMap, setProfilesMap] = useState<Record<string, UserProfile>>({});
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [reactions, setReactions] = useState<TaskReactionRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -113,15 +122,23 @@ function ProjectDetailContent() {
     }
 
     const loadedMembers = (membersRes.data as ProjectMember[] | null) ?? [];
+    const loadedTasks = (tasksRes.data as Task[] | null) ?? [];
     setError(null);
     setNowMs(Date.now());
     setProject(projectRes.data as Project);
     setMembers(loadedMembers);
-    setTasks((tasksRes.data as Task[] | null) ?? []);
+    setTasks(loadedTasks);
     if (loadedMembers.length > 0) {
       getProfilesMap(loadedMembers.map((m) => m.user_id))
         .then(setProfilesMap)
         .catch(() => {});
+    }
+    if (loadedTasks.length > 0) {
+      listTasksReactions(loadedTasks.map((t) => t.id))
+        .then(setReactions)
+        .catch(() => {});
+    } else {
+      setReactions([]);
     }
     setLoading(false);
   }, [projectId]);
@@ -223,6 +240,37 @@ function ProjectDetailContent() {
     );
   };
 
+  const handleToggleReaction = async (
+    taskId: string,
+    emoji: ReactionEmoji
+  ) => {
+    if (!userId) return;
+    const currentlyMine = reactions.some(
+      (r) => r.task_id === taskId && r.user_id === userId && r.emoji === emoji
+    );
+
+    setReactions((prev) =>
+      currentlyMine
+        ? prev.filter(
+            (r) =>
+              !(
+                r.task_id === taskId &&
+                r.user_id === userId &&
+                r.emoji === emoji
+              )
+          )
+        : [...prev, { task_id: taskId, user_id: userId, emoji }]
+    );
+
+    try {
+      await toggleTaskReaction(taskId, userId, emoji, currentlyMine);
+    } catch {
+      listTasksReactions(tasks.map((t) => t.id))
+        .then(setReactions)
+        .catch(() => {});
+    }
+  };
+
   const openCreateModal = () => {
     setSelectedTask(null);
     setModalOpen(true);
@@ -309,6 +357,21 @@ function ProjectDetailContent() {
     if (t.assignee_id && t.status !== "done") {
       memberWorkload[t.assignee_id] = (memberWorkload[t.assignee_id] ?? 0) + 1;
     }
+  }
+
+  const reactionsMap: Record<string, TaskReactionSummary[]> = {};
+  for (const t of tasks) {
+    if (t.status !== "done") continue;
+    reactionsMap[t.id] = REACTION_EMOJIS.map((emoji) => {
+      const matching = reactions.filter(
+        (r) => r.task_id === t.id && r.emoji === emoji
+      );
+      return {
+        emoji,
+        count: matching.length,
+        mine: Boolean(userId && matching.some((r) => r.user_id === userId)),
+      };
+    });
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -723,6 +786,8 @@ function ProjectDetailContent() {
                   profilesMap={profilesMap}
                   currentUserId={userId}
                   canManage={canManage}
+                  reactionsMap={reactionsMap}
+                  onToggleReaction={handleToggleReaction}
                   onStatusChange={handleStatusChange}
                   onToggleSos={handleToggleSos}
                   onSelectTask={openEditModal}
@@ -869,7 +934,13 @@ function ProjectDetailContent() {
             ) : undefined
           }
           commentsSlot={
-            selectedTask ? <TaskComments taskId={selectedTask.id} /> : undefined
+            selectedTask ? (
+              <TaskComments
+                taskId={selectedTask.id}
+                members={members}
+                profilesMap={profilesMap}
+              />
+            ) : undefined
           }
         />
       )}
