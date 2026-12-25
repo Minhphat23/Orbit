@@ -189,12 +189,14 @@ export async function sendMessage(input: {
   senderName: string;
   content?: string;
   imageUrl?: string;
+  audioUrl?: string;
   vanishMinutes?: number | null;
 }): Promise<ChatMessage> {
   const content = input.content?.trim() ?? "";
   const imageUrl = input.imageUrl?.trim() ?? "";
-  if (!content && !imageUrl) {
-    throw new Error("Nhập tin nhắn hoặc chọn ảnh trước khi gửi.");
+  const audioUrl = input.audioUrl?.trim() ?? "";
+  if (!content && !imageUrl && !audioUrl) {
+    throw new Error("Nhập tin nhắn, chọn ảnh hoặc ghi âm trước khi gửi.");
   }
 
   const vanishAt =
@@ -202,16 +204,21 @@ export async function sendMessage(input: {
       ? new Date(Date.now() + input.vanishMinutes * 60 * 1000).toISOString()
       : null;
 
+  const payload: Record<string, unknown> = {
+    conversation_id: input.conversationId,
+    sender_id: input.senderId,
+    sender_name: input.senderName.trim() || "Thành viên",
+    content,
+    image_url: imageUrl,
+    vanish_at: vanishAt,
+  };
+  if (audioUrl) {
+    payload.audio_url = audioUrl;
+  }
+
   const { data, error } = await supabase
     .from("messages")
-    .insert({
-      conversation_id: input.conversationId,
-      sender_id: input.senderId,
-      sender_name: input.senderName.trim() || "Thành viên",
-      content,
-      image_url: imageUrl,
-      vanish_at: vanishAt,
-    })
+    .insert(payload)
     .select("*")
     .single();
 

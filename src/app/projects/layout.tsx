@@ -16,42 +16,41 @@ import { getDisplayName } from "@/lib/profile";
 function MobileBottomNav() {
   const pathname = usePathname();
   const isChat = pathname?.startsWith("/projects/chat");
-  const isLocket = pathname?.startsWith("/projects/locket");
+  const isFriends = pathname?.startsWith("/projects/friends");
   const isSettings = pathname?.startsWith("/projects/settings");
-  const isMyTasks = pathname?.startsWith("/projects/my-tasks");
-  const isProjects = !isChat && !isLocket && !isSettings && !isMyTasks;
+  const isKabanio = !isChat && !isFriends && !isSettings;
 
   return (
     <nav
       aria-label="Điều hướng di động"
-      className="glass-nav no-print fixed inset-x-2 bottom-3 z-30 flex items-center justify-around gap-1 rounded-2xl border border-white/60 px-1.5 py-1.5 sm:hidden"
+      className="glass-nav no-print fixed inset-x-2 bottom-2.5 z-30 flex items-center justify-around gap-1 rounded-2xl border border-white/60 px-1.5 py-1.5 sm:hidden"
     >
       <Link
         href="/projects/chat"
-        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
+        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
           isChat
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-gray-700 hover:bg-white/50"
         }`}
       >
         <span>💬</span>
-        <span>Chat</span>
+        <span>Đoạn chat</span>
       </Link>
       <Link
-        href="/projects/locket"
-        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
-          isLocket
+        href="/projects/friends"
+        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
+          isFriends
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-gray-700 hover:bg-white/50"
         }`}
       >
-        <span>📸</span>
-        <span>Locket</span>
+        <span>👥</span>
+        <span>Mọi người</span>
       </Link>
       <Link
         href="/projects"
-        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
-          isProjects
+        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
+          isKabanio
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-gray-700 hover:bg-white/50"
         }`}
@@ -60,26 +59,15 @@ function MobileBottomNav() {
         <span>Kabanio</span>
       </Link>
       <Link
-        href="/projects/my-tasks"
-        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
-          isMyTasks
-            ? "bg-indigo-600 text-white shadow-sm"
-            : "text-gray-700 hover:bg-white/50"
-        }`}
-      >
-        <span>✅</span>
-        <span>Việc</span>
-      </Link>
-      <Link
         href="/projects/settings"
-        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
+        className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
           isSettings
             ? "bg-indigo-600 text-white shadow-sm"
             : "text-gray-700 hover:bg-white/50"
         }`}
       >
-        <span>🎨</span>
-        <span>Cài đặt</span>
+        <span>☰</span>
+        <span>Menu</span>
       </Link>
     </nav>
   );
@@ -104,7 +92,7 @@ export default function ProjectsLayout({
         onThemeChange={(next) => void setTheme(next)}
         rightSlot={<LogoutButton />}
       />
-      <div className="flex-1 pb-24 sm:pb-10">{children}</div>
+      <div className="flex-1 overflow-x-hidden pb-20 sm:pb-10">{children}</div>
       <CommandPalette />
       <InspectorMode />
       <MascotWidget />

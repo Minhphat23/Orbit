@@ -187,6 +187,8 @@ export interface Conversation {
   created_by: string;
   last_message_text: string;
   last_message_at: string;
+  streak_days?: number;
+  last_streak_date?: string | null;
   created_at: string;
 }
 
@@ -205,16 +207,22 @@ export interface ChatMessage {
   sender_name: string;
   content: string;
   image_url: string;
+  audio_url?: string;
   vanish_at: string | null;
   created_at: string;
 }
 
-export interface LocketPost {
+export interface Friendship {
   id: string;
-  author_id: string;
-  author_name: string;
-  image_url: string;
-  caption: string;
-  conversation_id: string | null;
+  requester_id: string;
+  addressee_id: string;
+  status: "pending" | "accepted";
   created_at: string;
+}
+
+export interface DiscoverableUser {
+  user_id: string;
+  email: string;
+  username: string;
+  avatar_url: string;
 }

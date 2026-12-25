@@ -305,11 +305,19 @@ export default function ProjectsPage() {
               nhóm.
             </p>
           </div>
-          {user.email ? (
-            <span className="inline-flex w-fit items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600">
-              {user.email}
-            </span>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/projects/my-tasks"
+              className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700"
+            >
+              ✅ Việc của tôi
+            </Link>
+            {user.email ? (
+              <span className="inline-flex w-fit items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600">
+                {user.email}
+              </span>
+            ) : null}
+          </div>
         </header>
 
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-3">

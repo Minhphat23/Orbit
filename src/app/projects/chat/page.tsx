@@ -24,7 +24,7 @@ import {
   startDirectChatByEmail,
   type ConversationWithMembers,
 } from "@/lib/chat";
-import { uploadCompressedMedia } from "@/lib/media";
+import { uploadCompressedMedia, uploadVoiceNote } from "@/lib/media";
 import { getDisplayName, getProfilesMap } from "@/lib/profile";
 import { listUserProjects } from "@/lib/projects";
 import { playClick, playSuccess } from "@/lib/sounds";
@@ -57,6 +57,12 @@ function formatChatTime(iso: string): string {
   return isSameDay
     ? date.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit" });
+}
+
+function formatRecordingTime(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function getConversationDisplay(
@@ -144,6 +150,7 @@ export default function ProjectChatPage() {
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [showInfo, setShowInfo] = useState(false);
+  const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -166,6 +173,9 @@ export default function ProjectChatPage() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingVoice, setUploadingVoice] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [vanishMode, setVanishMode] = useState(false);
   const [creatingTaskId, setCreatingTaskId] = useState<string | null>(null);
 
@@ -187,10 +197,17 @@ export default function ProjectChatPage() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const aiMenuRef = useRef<HTMLDivElement | null>(null);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const isTypingRef = useRef(false);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordingActionRef = useRef<"idle" | "send" | "cancel">("idle");
 
   const showToast = useCallback((type: "success" | "error", text: string) => {
     setToast({ type, text });
@@ -200,11 +217,64 @@ export default function ProjectChatPage() {
     }, 3200);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
+  const stopMediaTracks = useCallback(() => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
   }, []);
+
+  const abortRecording = useCallback(() => {
+    recordingActionRef.current = "cancel";
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== "inactive"
+    ) {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopMediaTracks();
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  }, [stopMediaTracks]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      recordingActionRef.current = "cancel";
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== "inactive"
+      ) {
+        mediaRecorderRef.current.stop();
+      }
+      stopMediaTracks();
+    };
+  }, [stopMediaTracks]);
+
+  useEffect(() => {
+    if (!aiMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        aiMenuRef.current &&
+        !aiMenuRef.current.contains(event.target as Node)
+      ) {
+        setAiMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+    };
+  }, [aiMenuOpen]);
 
   const refreshAllData = useCallback(async (uid: string) => {
     const [convs, projects] = await Promise.all([
@@ -266,23 +336,28 @@ export default function ProjectChatPage() {
     });
   }, []);
 
-  const selectConversation = useCallback((convId: string | null) => {
-    setActiveConvId(convId);
-    setMessages([]);
-    setHasMore(false);
-    setLoadingMsgs(Boolean(convId));
-    setAiSummary(null);
-    setSummaryOpen(false);
-    setSummaryError(null);
-    setOnlineUserIds(new Set());
-    setTypingNames([]);
-    setDraft("");
-    isTypingRef.current = false;
-    if (typingTimerRef.current) {
-      clearTimeout(typingTimerRef.current);
-      typingTimerRef.current = null;
-    }
-  }, []);
+  const selectConversation = useCallback(
+    (convId: string | null) => {
+      abortRecording();
+      setActiveConvId(convId);
+      setAiMenuOpen(false);
+      setMessages([]);
+      setHasMore(false);
+      setLoadingMsgs(Boolean(convId));
+      setAiSummary(null);
+      setSummaryOpen(false);
+      setSummaryError(null);
+      setOnlineUserIds(new Set());
+      setTypingNames([]);
+      setDraft("");
+      isTypingRef.current = false;
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+    },
+    [abortRecording]
+  );
 
   // Load initial 30 messages + ONE Realtime channel (postgres_changes + presence) per active conversation
   useEffect(() => {
@@ -331,9 +406,11 @@ export default function ProjectChatPage() {
           setConversations((prev) => {
             const preview = incoming.content.trim()
               ? incoming.content.trim().slice(0, 90)
-              : incoming.image_url
-                ? "📷 Đã gửi một ảnh"
-                : "Tin nhắn mới";
+              : incoming.audio_url
+                ? "🎤 Tin nhắn thoại"
+                : incoming.image_url
+                  ? "📷 Đã gửi một ảnh"
+                  : "Tin nhắn mới";
             const updated = prev.map((c) =>
               c.id === activeConvId
                 ? {
@@ -525,6 +602,142 @@ export default function ProjectChatPage() {
     }
   };
 
+  const handleStartRecording = async () => {
+    if (!userId || !activeConvId || isRecording || uploadingVoice) return;
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      showToast("error", "Trình duyệt không hỗ trợ ghi âm thoại.");
+      return;
+    }
+
+    const targetConvId = activeConvId;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      const preferredTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ];
+      const mimeType = preferredTypes.find((t) =>
+        MediaRecorder.isTypeSupported(t)
+      );
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      mediaStreamRef.current = stream;
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      recordingActionRef.current = "idle";
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const action = recordingActionRef.current;
+        const chunks = audioChunksRef.current;
+        const resolvedMime = recorder.mimeType || mimeType || "audio/webm";
+        stopMediaTracks();
+        mediaRecorderRef.current = null;
+        audioChunksRef.current = [];
+
+        if (!mountedRef.current) return;
+        setIsRecording(false);
+        setRecordingSeconds(0);
+
+        if (action !== "send") return;
+        const blob = new Blob(chunks, { type: resolvedMime });
+        if (blob.size === 0) {
+          showToast("error", "Không thu được âm thanh.");
+          return;
+        }
+
+        setUploadingVoice(true);
+        void uploadVoiceNote(userId, blob)
+          .then((audioUrl) =>
+            sendMessage({
+              conversationId: targetConvId,
+              senderId: userId,
+              senderName: myDisplayName,
+              audioUrl,
+              vanishMinutes: vanishMode ? 24 * 60 : null,
+            })
+          )
+          .then((created) => {
+            if (!mountedRef.current) return;
+            setMessages((prev) =>
+              prev.some((m) => m.id === created.id) ? prev : [...prev, created]
+            );
+            playSuccess();
+            scrollToBottom(true);
+          })
+          .catch((err) => {
+            if (!mountedRef.current) return;
+            showToast(
+              "error",
+              err instanceof Error
+                ? err.message
+                : "Không thể gửi tin nhắn thoại."
+            );
+          })
+          .finally(() => {
+            if (mountedRef.current) setUploadingVoice(false);
+          });
+      };
+
+      recorder.start(250);
+      setIsRecording(true);
+      setRecordingSeconds(0);
+
+      let elapsed = 0;
+      recordingTimerRef.current = setInterval(() => {
+        elapsed += 1;
+        setRecordingSeconds(elapsed);
+        if (elapsed >= 60) {
+          if (recordingTimerRef.current) {
+            clearInterval(recordingTimerRef.current);
+            recordingTimerRef.current = null;
+          }
+          if (
+            mediaRecorderRef.current &&
+            mediaRecorderRef.current.state !== "inactive"
+          ) {
+            recordingActionRef.current = "send";
+            mediaRecorderRef.current.stop();
+          }
+        }
+      }, 1000);
+    } catch (err) {
+      stopMediaTracks();
+      showToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Không thể truy cập micro để ghi âm."
+      );
+    }
+  };
+
+  const handleSendVoice = () => {
+    if (!mediaRecorderRef.current || mediaRecorderRef.current.state === "inactive") {
+      return;
+    }
+    recordingActionRef.current = "send";
+    mediaRecorderRef.current.stop();
+  };
+
   const handleAssignTaskFromMessage = async (msg: ChatMessage) => {
     if (!activeConv?.linked_project_id || !msg.content.trim()) return;
     setCreatingTaskId(msg.id);
@@ -689,8 +902,8 @@ export default function ProjectChatPage() {
 
   if (!userId) {
     return (
-      <div className="mx-auto max-w-7xl px-3 pt-4 sm:px-6 lg:px-8">
-        <div className="glass-surface flex h-[calc(100vh-8.5rem)] sm:h-[calc(100vh-5.5rem)] items-center justify-center rounded-2xl text-sm text-slate-500">
+      <div className="mx-auto w-full max-w-full overflow-x-hidden px-0 pt-0 sm:max-w-7xl sm:px-6 sm:pt-2 lg:px-8">
+        <div className="glass-surface flex h-[calc(100vh-8.5rem)] w-full items-center justify-center overflow-hidden rounded-none text-sm text-slate-500 sm:h-[calc(100vh-5.5rem)] sm:rounded-2xl">
           Đang tải phòng chat...
         </div>
       </div>
@@ -700,9 +913,6 @@ export default function ProjectChatPage() {
   const activeInfo = activeConv
     ? getConversationDisplay(activeConv, userId, profilesMap)
     : null;
-  const activeOnlineCount = activeConv
-    ? Math.max(onlineUserIds.size, 1)
-    : 0;
   const activeIsOnline = activeConv
     ? activeConv.is_group
       ? Array.from(onlineUserIds).some((id) => id !== userId)
@@ -710,7 +920,7 @@ export default function ProjectChatPage() {
     : false;
 
   return (
-    <div className="mx-auto max-w-7xl px-2 pt-2 sm:px-6 lg:px-8">
+    <div className="mx-auto w-full max-w-full overflow-x-hidden px-0 pt-0 sm:max-w-7xl sm:px-6 sm:pt-2 lg:px-8">
       {/* Toast banner */}
       {toast ? (
         <div
@@ -725,7 +935,7 @@ export default function ProjectChatPage() {
         </div>
       ) : null}
 
-      <div className="glass-surface relative flex h-[calc(100vh-8.5rem)] sm:h-[calc(100vh-5.5rem)] overflow-hidden rounded-2xl">
+      <div className="glass-surface relative flex h-[calc(100vh-8.5rem)] w-full overflow-hidden rounded-none sm:h-[calc(100vh-5.5rem)] sm:rounded-2xl">
         {/* LEFT SIDEBAR: Conversations List */}
         <aside
           className={`${
@@ -958,9 +1168,19 @@ export default function ProjectChatPage() {
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-sm font-semibold text-slate-900">
-                          {info.title}
-                        </span>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-sm font-semibold text-slate-900">
+                            {info.title}
+                          </span>
+                          {(conv.streak_days ?? 0) > 0 ? (
+                            <span
+                              title={`Chuỗi lửa ${conv.streak_days} ngày`}
+                              className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700"
+                            >
+                              🔥 {conv.streak_days}
+                            </span>
+                          ) : null}
+                        </div>
                         <span className="shrink-0 text-[11px] text-slate-500">
                           {formatChatTime(conv.last_message_at)}
                         </span>
@@ -998,46 +1218,48 @@ export default function ProjectChatPage() {
           ) : (
             <>
               {/* Chat Header */}
-              <header className="flex items-center justify-between gap-2 border-b border-slate-200/70 bg-white/55 px-3 py-2.5 backdrop-blur-md sm:px-4">
-                <div className="flex min-w-0 items-center gap-2.5">
+              <header className="relative z-20 flex w-full min-w-0 items-center justify-between gap-2 border-b border-slate-200/70 bg-white/55 px-2.5 py-2.5 backdrop-blur-md sm:px-4">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   <button
                     type="button"
                     aria-label="Quay lại danh sách"
                     onClick={() => selectConversation(null)}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/80 text-sm font-bold text-slate-700 hover:bg-white md:hidden"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/80 text-sm font-bold text-slate-700 hover:bg-white md:hidden"
                   >
                     ←
                   </button>
                   <AvatarBadge
                     url={activeInfo.avatarUrl}
                     title={activeInfo.title}
-                    online={activeIsOnline}
+                    online={activeIsOnline || onlineUserIds.has(userId)}
                     size="sm"
                     isGroup={activeConv.is_group}
                   />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-1.5">
                       <h2 className="truncate text-sm font-bold text-slate-900 sm:text-base">
                         {activeInfo.title}
                       </h2>
-                      {activeConv.linked_project_id ? (
+                      {(activeConv.streak_days ?? 0) > 0 ? (
                         <span
-                          title="Đã liên kết dự án Kabanio"
-                          className="hidden rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 sm:inline-block"
+                          title={`Chuỗi lửa nhóm ${activeConv.streak_days} ngày`}
+                          className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-700"
                         >
-                          📁 Dự án
+                          🔥 {activeConv.streak_days}d
                         </span>
                       ) : null}
                     </div>
                     <p className="truncate text-[11px] font-medium text-slate-500">
                       {typingNames.length > 0 ? (
                         <span className="text-indigo-600">
-                          {typingNames.join(", ")} đang nhập...
+                          {activeConv.is_group
+                            ? `${typingNames.join(", ")} đang nhập...`
+                            : "Đang nhập..."}
                         </span>
                       ) : (
                         <span>
                           <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500 align-middle" />
-                          {activeOnlineCount} đang online
+                          Đang hoạt động
                         </span>
                       )}
                     </p>
@@ -1045,30 +1267,58 @@ export default function ProjectChatPage() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playClick();
-                      setMusicOpen(true);
-                    }}
-                    title="AI sáng tác và phát nhạc từ nội dung khung chat"
-                    className="rounded-xl border border-pink-200 bg-pink-50/90 px-2.5 py-1.5 text-xs font-semibold text-pink-700 transition hover:bg-pink-100"
-                  >
-                    🎵 Tạo nhạc
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleAiSummary()}
-                    disabled={summarizing}
-                    className="rounded-xl border border-indigo-200 bg-indigo-50/90 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-                  >
-                    {summarizing ? "Đang tóm tắt..." : "✨ AI tóm tắt"}
-                  </button>
+                  <div ref={aiMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playClick();
+                        setAiMenuOpen((prev) => !prev);
+                      }}
+                      aria-expanded={aiMenuOpen}
+                      aria-haspopup="menu"
+                      className="rounded-full border border-indigo-200 bg-indigo-50/90 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                    >
+                      ✨ AI
+                    </button>
+                    {aiMenuOpen ? (
+                      <div
+                        role="menu"
+                        className="absolute right-0 mt-1.5 w-52 overflow-hidden rounded-2xl border border-slate-200/80 bg-white/95 p-1.5 shadow-xl backdrop-blur-xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={summarizing}
+                          onClick={() => {
+                            setAiMenuOpen(false);
+                            void handleAiSummary();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
+                        >
+                          {summarizing
+                            ? "⏳ Đang tóm tắt..."
+                            : "✨ AI tóm tắt đoạn chat"}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAiMenuOpen(false);
+                            playClick();
+                            setMusicOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold text-pink-700 transition hover:bg-pink-50"
+                        >
+                          🎵 Tạo nhạc từ khung chat
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
                     aria-label="Thông tin đoạn chat"
                     onClick={() => setShowInfo((prev) => !prev)}
-                    className={`flex h-8 w-8 items-center justify-center rounded-xl border text-sm transition ${
+                    className={`flex h-8 w-8 items-center justify-center rounded-full border text-sm transition ${
                       showInfo
                         ? "border-indigo-500 bg-indigo-600 text-white"
                         : "border-slate-200 bg-white/80 text-slate-700 hover:bg-white"
@@ -1144,6 +1394,12 @@ export default function ProjectChatPage() {
                 ) : (
                   messages.map((msg) => {
                     const isMine = msg.sender_id === userId;
+                    const senderProfile = profilesMap[msg.sender_id];
+                    const senderAvatar = senderProfile?.avatar_url || "";
+                    const senderLabel =
+                      msg.sender_name ||
+                      getDisplayName(senderProfile) ||
+                      "Thành viên";
                     const canAssign =
                       Boolean(activeConv.linked_project_id) &&
                       Boolean(msg.content.trim());
@@ -1156,18 +1412,33 @@ export default function ProjectChatPage() {
                         }`}
                       >
                         {!isMine && activeConv.is_group ? (
-                          <span className="mb-0.5 ml-2 text-[11px] font-semibold text-slate-600 drop-shadow-xs">
-                            {msg.sender_name || "Thành viên"}
+                          <span className="mb-0.5 ml-9 text-[11px] font-semibold text-slate-600 drop-shadow-xs">
+                            {senderLabel}
                           </span>
                         ) : null}
 
                         <div
-                          className={`flex max-w-[82%] items-end gap-1.5 sm:max-w-[70%] ${
+                          className={`flex max-w-[86%] items-end gap-1.5 sm:max-w-[70%] ${
                             isMine ? "flex-row-reverse" : "flex-row"
                           }`}
                         >
+                          {!isMine ? (
+                            senderAvatar ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={senderAvatar}
+                                alt={senderLabel}
+                                className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-white/70"
+                              />
+                            ) : (
+                              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-sky-500 text-[10px] font-bold text-white ring-1 ring-white/70">
+                                {senderLabel.charAt(0).toUpperCase()}
+                              </div>
+                            )
+                          ) : null}
+
                           <div
-                            className={`rounded-2xl px-3.5 py-2 text-sm shadow-sm ${
+                            className={`min-w-0 rounded-[20px] px-3.5 py-2 text-sm shadow-sm ${
                               isMine
                                 ? "rounded-br-md bg-gradient-to-br from-indigo-600 to-violet-600 text-white"
                                 : "rounded-bl-md border border-white/70 bg-white/85 text-slate-900 backdrop-blur-md dark:bg-slate-800/85 dark:text-slate-100"
@@ -1183,6 +1454,14 @@ export default function ProjectChatPage() {
                                   className="mb-1.5 max-h-64 w-auto rounded-xl object-cover"
                                 />
                               </>
+                            ) : null}
+
+                            {msg.audio_url ? (
+                              <audio
+                                controls
+                                src={msg.audio_url}
+                                className="mb-1 h-9 w-full max-w-[220px]"
+                              />
                             ) : null}
 
                             {msg.content ? (
@@ -1234,7 +1513,7 @@ export default function ProjectChatPage() {
               {/* Bottom Composer */}
               <form
                 onSubmit={handleSendText}
-                className="flex items-center gap-2 border-t border-slate-200/70 bg-white/60 p-2.5 backdrop-blur-md sm:px-4"
+                className="flex w-full min-w-0 items-center gap-1.5 border-t border-slate-200/70 bg-white/60 px-2 py-2 backdrop-blur-md sm:px-3"
               >
                 <input
                   ref={fileInputRef}
@@ -1244,53 +1523,92 @@ export default function ProjectChatPage() {
                   className="hidden"
                 />
 
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploadingPhoto}
-                  title="Gửi ảnh"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white/85 text-base transition hover:bg-white disabled:opacity-50"
-                >
-                  {uploadingPhoto ? "⏳" : "📷"}
-                </button>
+                {isRecording ? (
+                  <>
+                    <div className="flex min-w-0 flex-1 items-center rounded-full border border-rose-200 bg-rose-50/90 px-3 py-1.5 text-xs font-semibold text-rose-700">
+                      <span className="truncate">
+                        🔴 Đang ghi {formatRecordingTime(recordingSeconds)} / 01:00
+                      </span>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() => setVanishMode((prev) => !prev)}
-                  title={
-                    vanishMode
-                      ? "Đang bật tự hủy sau 24h"
-                      : "Bật chế độ tự hủy 24h"
-                  }
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border text-base transition ${
-                    vanishMode
-                      ? "border-amber-400 bg-amber-100 text-amber-800 shadow-xs"
-                      : "border-slate-200 bg-white/85 text-slate-600 hover:bg-white"
-                  }`}
-                >
-                  ⏳
-                </button>
+                    <button
+                      type="button"
+                      onClick={abortRecording}
+                      className="shrink-0 rounded-full border border-slate-200 bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-white"
+                    >
+                      Hủy
+                    </button>
 
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  onBlur={() => updateTypingPresence(false)}
-                  placeholder={
-                    vanishMode
-                      ? "Tin nhắn tự hủy sau 24h..."
-                      : "Nhập tin nhắn..."
-                  }
-                  className="min-w-0 flex-1 rounded-xl border border-slate-200/80 bg-white/85 px-3.5 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-                />
+                    <button
+                      type="button"
+                      onClick={handleSendVoice}
+                      disabled={uploadingVoice}
+                      className="shrink-0 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:brightness-110 disabled:opacity-50"
+                    >
+                      {uploadingVoice ? "..." : "Gửi thoại"}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploadingPhoto || uploadingVoice}
+                      title="Gửi ảnh"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white/85 text-base transition hover:bg-white disabled:opacity-50"
+                    >
+                      {uploadingPhoto ? "⏳" : "📷"}
+                    </button>
 
-                <button
-                  type="submit"
-                  disabled={sending || !draft.trim()}
-                  className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {sending ? "..." : "Gửi"}
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleStartRecording()}
+                      disabled={uploadingVoice || uploadingPhoto}
+                      title="Ghi âm tin nhắn thoại (tối đa 60 giây)"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white/85 text-base transition hover:bg-white disabled:opacity-50"
+                    >
+                      {uploadingVoice ? "⏳" : "🎤"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setVanishMode((prev) => !prev)}
+                      title={
+                        vanishMode
+                          ? "Đang bật tự hủy sau 24h"
+                          : "Bật chế độ tự hủy 24h"
+                      }
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border text-base transition ${
+                        vanishMode
+                          ? "border-amber-400 bg-amber-100 text-amber-800 shadow-xs"
+                          : "border-slate-200 bg-white/85 text-slate-600 hover:bg-white"
+                      }`}
+                    >
+                      ⏳
+                    </button>
+
+                    <input
+                      type="text"
+                      value={draft}
+                      onChange={(e) => handleDraftChange(e.target.value)}
+                      onBlur={() => updateTypingPresence(false)}
+                      placeholder={
+                        vanishMode
+                          ? "Tin nhắn tự hủy sau 24h..."
+                          : "Nhập tin nhắn..."
+                      }
+                      className="min-w-0 flex-1 rounded-full border border-slate-200/80 bg-white/85 px-3.5 py-2 text-sm text-slate-900 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                    />
+
+                    <button
+                      type="submit"
+                      disabled={sending || uploadingVoice || !draft.trim()}
+                      className="shrink-0 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {sending ? "..." : "Gửi"}
+                    </button>
+                  </>
+                )}
               </form>
             </>
           )}

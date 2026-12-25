@@ -30,32 +30,30 @@ export const Navbar: React.FC<NavbarProps> = ({
   theme = "liquid-glass",
   onThemeChange,
 }) => {
-  const [muted, setMuted] = useState(() => isSoundMuted());
   const shownName = displayName?.trim() || userEmail?.split("@")[0] || "";
-  const initial = (shownName || "S").charAt(0).toUpperCase();
+  const initial = (shownName || "K").charAt(0).toUpperCase();
   const level = getUserLevelBadge(xp);
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
 
   const handleToggleSound = () => {
-    const nextMuted = !muted;
-    setSoundMuted(nextMuted);
-    setMuted(nextMuted);
-    if (!nextMuted) {
-      playClick();
-    }
+    const next = !muted;
+    setSoundMuted(next);
+    setMuted(next);
+    if (!next) playClick();
   };
 
   return (
     <header className="glass-nav sticky top-0 z-50 w-full">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-2 px-4 sm:px-6 lg:px-8">
-        {/* Left Brand & Nav */}
-        <div className="flex items-center gap-4">
+      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:h-16 sm:px-6 lg:px-8">
+        {/* Left Brand & Clean 3-tab Desktop Nav */}
+        <div className="flex min-w-0 items-center gap-4">
           <Link
             href="/projects/chat"
-            className="flex items-center gap-2 font-bold text-gray-900 transition-colors hover:text-indigo-600"
+            className="flex shrink-0 items-center gap-2 font-bold text-gray-900 transition-colors hover:text-indigo-600"
           >
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white shadow-md shadow-indigo-500/25">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white shadow-md shadow-indigo-500/25 sm:h-9 sm:w-9">
               <svg
-                className="h-5 w-5"
+                className="h-4 w-4 sm:h-5 sm:w-5"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
@@ -68,61 +66,50 @@ export const Navbar: React.FC<NavbarProps> = ({
                 />
               </svg>
             </span>
-            <span className="text-lg tracking-tight sm:text-xl">Kabanio</span>
+            <span className="text-base tracking-tight sm:text-xl">Kabanio</span>
           </Link>
 
           <nav className="hidden items-center gap-1 sm:flex">
             <Link
               href="/projects/chat"
-              className="rounded-lg px-3 py-1.5 text-sm font-semibold text-indigo-700 transition-colors hover:bg-white/60"
+              className="whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-semibold text-gray-800 transition-colors hover:bg-white/60 hover:text-indigo-600"
             >
-              💬 Nhắn tin
+              💬 Đoạn chat
             </Link>
             <Link
-              href="/projects/locket"
-              className="rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/50 hover:text-indigo-600"
+              href="/projects/friends"
+              className="whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/60 hover:text-indigo-600"
             >
-              📸 Locket
+              👥 Mọi người
             </Link>
             <Link
               href="/projects"
-              className="rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/50 hover:text-indigo-600"
+              className="whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/60 hover:text-indigo-600"
             >
               📋 Kabanio
-            </Link>
-            <Link
-              href="/projects/my-tasks"
-              className="rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/50 hover:text-indigo-600"
-            >
-              Việc của tôi
-            </Link>
-            <Link
-              href="/projects/settings"
-              className="rounded-lg px-3 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-white/50 hover:text-indigo-600"
-            >
-              Cá nhân hóa
             </Link>
           </nav>
         </div>
 
-        {/* Right Controls */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        {/* Right Controls — strictly compact on mobile so zero horizontal overflow */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
           {shownName && (
             <span
               title={`${level.title} (${xp} XP, chuỗi ${streakDays} ngày)`}
-              className="hidden items-center gap-1 rounded-full border border-amber-200/80 bg-amber-50/85 px-2.5 py-1 text-[11px] font-semibold text-amber-800 lg:inline-flex"
+              className="hidden items-center gap-1 whitespace-nowrap rounded-full border border-amber-200/80 bg-amber-50/85 px-2.5 py-1 text-[11px] font-semibold text-amber-800 lg:inline-flex"
             >
               <span>{level.emoji}</span>
               <span>{xp} XP</span>
               {streakDays > 0 && <span>• 🔥{streakDays}d</span>}
             </span>
           )}
+
           {onThemeChange && (
             <select
               aria-label="Chọn giao diện"
               value={theme}
               onChange={(e) => onThemeChange(e.target.value as ThemeId)}
-              className="rounded-full border border-gray-200 bg-white/70 px-2.5 py-1 text-xs font-medium text-gray-700 outline-none focus:border-indigo-500"
+              className="hidden rounded-full border border-gray-200 bg-white/75 px-2.5 py-1 text-xs font-medium text-gray-700 outline-none focus:border-indigo-500 md:block"
             >
               {THEME_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
@@ -139,7 +126,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             }
             title="Chế độ Soi hướng dẫn (bấm phím /)"
             aria-label="Chế độ Soi hướng dẫn"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white/70 text-xs font-bold text-indigo-700 transition hover:bg-white"
+            className="hidden h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white/70 text-xs font-bold text-indigo-700 transition hover:bg-white sm:flex"
           >
             ?
           </button>
@@ -152,7 +139,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             title="Bật/tắt âm thanh tương tác"
             aria-label="Bật/tắt âm thanh tương tác"
             aria-pressed={muted}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white/70 text-sm transition hover:bg-white"
+            className="hidden h-8 w-8 items-center justify-center rounded-full border border-gray-200 bg-white/70 text-sm transition hover:bg-white sm:flex"
           >
             <span suppressHydrationWarning>{muted ? "🔇" : "🔊"}</span>
           </button>
@@ -160,28 +147,28 @@ export const Navbar: React.FC<NavbarProps> = ({
           {shownName && (
             <Link
               href="/projects/settings"
-              title="Cài đặt hồ sơ & linh vật AI"
-              className="flex items-center gap-2 rounded-full border border-white/60 bg-white/60 py-1 pl-1 pr-3 text-xs font-medium text-gray-700 transition hover:bg-white/90"
+              title="Cá nhân hóa, giao diện & linh vật AI"
+              className="flex items-center gap-2 rounded-full border border-white/60 bg-white/70 py-1 pl-1 pr-1 sm:pr-3 text-xs font-medium text-gray-700 transition hover:bg-white"
             >
               {avatarUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={avatarUrl}
                   alt={shownName}
-                  className="h-6 w-6 rounded-full object-cover"
+                  className="h-7 w-7 rounded-full object-cover"
                 />
               ) : (
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-semibold text-white">
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-semibold text-white">
                   {initial}
                 </span>
               )}
-              <span className="hidden max-w-[120px] truncate sm:inline">
+              <span className="hidden max-w-[115px] truncate sm:inline">
                 {shownName}
               </span>
             </Link>
           )}
 
-          {rightSlot}
+          <div className="hidden sm:block">{rightSlot}</div>
         </div>
       </div>
     </header>

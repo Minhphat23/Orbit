@@ -2,7 +2,10 @@
 
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import Link from "next/link";
+import { INSPECTOR_TOGGLE_EVENT } from "@/components/InspectorMode";
+import LogoutButton from "@/components/LogoutButton";
 import { useTheme } from "@/components/ThemeProvider";
+import { isSoundMuted, playClick, setSoundMuted } from "@/lib/sounds";
 import {
   DEFAULT_PREFS,
   MASCOT_PRESETS,
@@ -53,7 +56,15 @@ export default function ProjectSettingsPage() {
   const [savingMascot, setSavingMascot] = useState(false);
   const [wallpaper, setWallpaper] = useState(() => getSavedWallpaper());
   const [uploadingWallpaper, setUploadingWallpaper] = useState(false);
+  const [soundMuted, setSoundMutedState] = useState(() => isSoundMuted());
   const [banner, setBanner] = useState<BannerState>(null);
+
+  const toggleSound = () => {
+    const next = !soundMuted;
+    setSoundMuted(next);
+    setSoundMutedState(next);
+    if (!next) playClick();
+  };
 
   useEffect(() => {
     const syncWallpaper = () => setWallpaper(getSavedWallpaper());
@@ -294,12 +305,56 @@ export default function ProjectSettingsPage() {
           </p>
         </div>
         <Link
-          href="/projects"
+          href="/projects/chat"
           className="glass-surface inline-flex items-center rounded-xl px-4 py-2 text-sm font-medium text-slate-700 transition hover:opacity-90"
         >
-          ← Quay lại dự án
+          ← Về đoạn chat
         </Link>
       </div>
+
+      {/* Quick Menu (Messenger-style Menu for mobile & desktop) */}
+      <section className="glass-surface rounded-2xl p-4 sm:p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-900">Menu nhanh</h2>
+          <LogoutButton className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100" />
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Link
+            href="/projects/my-tasks"
+            className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/70 px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <span>✅</span>
+            <span className="truncate">Việc của tôi</span>
+          </Link>
+          <Link
+            href="/projects/friends"
+            className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/70 px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <span>👥</span>
+            <span className="truncate">Bạn bè</span>
+          </Link>
+          <button
+            type="button"
+            onClick={toggleSound}
+            className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/70 px-3 py-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <span>{soundMuted ? "🔇" : "🔊"}</span>
+            <span className="truncate">
+              {soundMuted ? "Âm thanh: Tắt" : "Âm thanh: Bật"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(new CustomEvent(INSPECTOR_TOGGLE_EVENT))
+            }
+            className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/70 px-3 py-2.5 text-left text-xs font-semibold text-slate-700 transition hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <span>🔍</span>
+            <span className="truncate">Soi hướng dẫn</span>
+          </button>
+        </div>
+      </section>
 
       {banner && (
         <div

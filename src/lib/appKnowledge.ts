@@ -2,7 +2,7 @@
 // Whenever new features ship in future versions, update APP_VERSION & APP_FEATURES_GUIDE here
 // and the AI chatbot automatically knows everything about the latest release.
 
-export const APP_VERSION = "v6.1 (SuperApp)";
+export const APP_VERSION = "v7.0 (SuperApp)";
 
 export const APP_FEATURES_GUIDE = `
 TỔNG QUAN ỨNG DỤNG KABANIO (${APP_VERSION}):
@@ -73,12 +73,13 @@ Kabanio là web/app quản lý công việc, đồ án nhóm và trợ lý học
 - Chế độ Soi hướng dẫn (bấm phím "/" hoặc nút "?" trên Navbar): rê chuột/chạm vào bất kỳ nút nào trên web để xem giải thích ngắn gọn (bấm ESC để thoát).
 
 11. SUPERAPP NHẮN TIN KIỂU MESSENGER (/projects/chat — MỤC CHÍNH):
-- Giao diện Messenger 3 cột trên PC / 1 cột trên điện thoại: hỗ trợ chat 1-1 theo email, tạo nhóm chat mới và vào nhóm bằng mã mời 6 ký tự.
-- Tối ưu mượt cho 100-1.000 người: tải 30 tin gần nhất (bấm tải thêm tin cũ), tự nén ảnh gửi chat về ~120KB, 1 kênh Realtime duy nhất hiện trạng thái Online & "Đang nhập...".
-- Tùy biến phòng chat: đổi Avatar nhóm, chọn 6 mẫu ảnh nền khung chat hoặc tự tải ảnh nền riêng, bật Chế độ tự hủy 24h (⏳).
-- Liên kết sâu với Kabanio & AI: nối nhóm chat với dự án Kabanio, bấm 1 click "📋 Giao việc" ngay trên tin nhắn để tạo thẻ Kanban, nút "✨ AI tóm tắt" để tóm gọn đoạn chat bị trôi, và nút "🎵 Tạo nhạc" để AI sáng tác lời & phát giai điệu thực sự từ nội dung đoạn chat (kèm chạy lời Karaoke!).
+- Giao diện Messenger sạch đẹp không tràn màn hình điện thoại: hỗ trợ chat 1-1, tạo nhóm chat, gửi ảnh (tự nén ~120KB), gửi tin nhắn thoại nhanh (🎤 ≤ 60 giây), Chế độ tự hủy 24h (⏳) và Chuỗi nhóm tự tăng mỗi ngày (🔥).
+- Tùy biến phòng chat: đổi Avatar nhóm, chọn 6 mẫu ảnh nền khung chat hoặc tự tải ảnh nền riêng, mời bạn bè trực tiếp vào nhóm (không cần mã mời).
+- Liên kết sâu với Kabanio & AI: nối nhóm chat với dự án Kabanio, bấm 1 click "📋 Giao việc" ngay trên tin nhắn để tạo thẻ Kanban, bấm nút "✨ AI" để tóm tắt đoạn chat hoặc sáng tác & phát nhạc AI từ khung chat.
 
-12. LOCKET KHOẢNH KHẮC (/projects/locket) & BONG BÓNG CHAT NỔI:
-- Locket (/projects/locket): chụp trực tiếp bằng camera điện thoại hoặc chọn ảnh (tự nén nhẹ ~120KB), ghi caption, chọn chia sẻ cho bạn bè/nhóm chat, thả reaction (❤️ 😂 😮 🔥) và trả lời thẳng vào khung chat.
-- Bong bóng chat nổi (🫧): tự động hiện ở góc trái dưới khi bạn đang dùng Kabanio, Locket hoặc Cài đặt (PC & điện thoại) — bấm vào là mở khung chat mini nhắn tin ngay không cần chuyển trang!
+12. MỌI NGƯỜI & KẾT BẠN (/projects/friends) + BONG BÓNG CHAT NỔI:
+- Mọi người (/projects/friends): tìm bạn theo tên/email, gửi & xác nhận lời mời kết bạn, nhắn tin 1 chạm và mời bạn bè vào nhóm chat.
+- Mục "Việc của tôi" (/projects/my-tasks) nằm ngay trong đầu trang Kabanio (/projects).
+- Mục "Cá nhân hóa" & Menu (/projects/settings) mở bằng cách bấm vào Avatar/Tên của bạn ở góc phải Navbar (hoặc tab ☰ Menu trên điện thoại).
+- Bong bóng chat nổi (🫧): tự động hiện ở góc trái dưới khi bạn đang dùng Kabanio hoặc Cài đặt — bấm vào là mở khung chat mini nhắn tin ngay không cần chuyển trang!
 `.trim();

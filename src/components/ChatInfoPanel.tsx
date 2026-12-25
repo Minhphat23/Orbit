@@ -1,16 +1,22 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CHAT_WALLPAPERS,
   updateConversationMeta,
   type ConversationWithMembers,
 } from "@/lib/chat";
+import {
+  discoverUsers,
+  inviteUserToConversation,
+  listMyFriendships,
+} from "@/lib/friends";
 import { uploadCompressedMedia } from "@/lib/media";
 import { getDisplayName } from "@/lib/profile";
 import type {
   Conversation,
+  DiscoverableUser,
   ProjectWithProgress,
   UserProfile,
 } from "@/types/database";
@@ -20,7 +26,7 @@ export interface ChatInfoPanelProps {
   userId: string;
   profilesMap: Record<string, UserProfile>;
   userProjects: ProjectWithProgress[];
-  onUpdated: (updated: Conversation) => void;
+  onUpdated: (updated?: Conversation) => void;
   onClose?: () => void;
 }
 
@@ -40,6 +46,11 @@ export function ChatInfoPanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [acceptedFriends, setAcceptedFriends] = useState<DiscoverableUser[]>(
+    []
+  );
+  const [friendsLoadedFor, setFriendsLoadedFor] = useState<string | null>(null);
+  const [invitingUserId, setInvitingUserId] = useState<string | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
@@ -52,6 +63,35 @@ export function ChatInfoPanel({
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!conversation.is_group || !userId) return;
+    let active = true;
+    const loadKey = `${conversation.id}:${userId}`;
+
+    Promise.all([listMyFriendships(userId), discoverUsers("")])
+      .then(([friendships, users]) => {
+        if (!active) return;
+        const acceptedIds = new Set<string>();
+        for (const f of friendships) {
+          if (f.status !== "accepted") continue;
+          const otherId =
+            f.requester_id === userId ? f.addressee_id : f.requester_id;
+          if (otherId) acceptedIds.add(otherId);
+        }
+        setAcceptedFriends(users.filter((u) => acceptedIds.has(u.user_id)));
+      })
+      .catch(() => {
+        if (active) setAcceptedFriends([]);
+      })
+      .finally(() => {
+        if (active) setFriendsLoadedFor(loadKey);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [conversation.id, conversation.is_group, userId]);
 
   const showSuccess = (msg: string) => {
     setErrorMsg(null);
@@ -227,6 +267,30 @@ export function ChatInfoPanel({
     conversation.linked_project_id &&
       userProjects.some((p) => p.id === conversation.linked_project_id)
   );
+
+  const invitableFriends = useMemo(() => {
+    const memberIds = new Set(conversation.members.map((m) => m.user_id));
+    return acceptedFriends.filter((f) => !memberIds.has(f.user_id));
+  }, [acceptedFriends, conversation.members]);
+
+  const loadingFriends =
+    conversation.is_group &&
+    friendsLoadedFor !== `${conversation.id}:${userId}`;
+
+  const handleInviteFriend = async (friend: DiscoverableUser) => {
+    if (isBusy || invitingUserId) return;
+    setInvitingUserId(friend.user_id);
+    setErrorMsg(null);
+    try {
+      await inviteUserToConversation(conversation.id, friend.user_id);
+      onUpdated();
+      showSuccess(`Đã mời ${friend.username || friend.email} vào nhóm.`);
+    } catch (err) {
+      showError(err);
+    } finally {
+      setInvitingUserId(null);
+    }
+  };
 
   return (
     <aside
@@ -468,7 +532,71 @@ export function ChatInfoPanel({
         )}
       </section>
 
-      {/* 5. Thành viên */}
+      {/* 5. + Mời bạn bè vào nhóm */}
+      {conversation.is_group && (
+        <section className="mb-5">
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            + Mời bạn bè vào nhóm
+          </h3>
+          {loadingFriends ? (
+            <p className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-strong)] px-3 py-2 text-xs text-[var(--text-muted)]">
+              Đang tải danh sách bạn bè...
+            </p>
+          ) : invitableFriends.length === 0 ? (
+            <p className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-strong)] px-3 py-2 text-xs text-[var(--text-muted)]">
+              Không còn bạn bè nào chưa vào nhóm.
+            </p>
+          ) : (
+            <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+              {invitableFriends.map((friend) => {
+                const friendName = friend.username || friend.email || "Bạn bè";
+                const isInviting = invitingUserId === friend.user_id;
+                return (
+                  <li
+                    key={friend.user_id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-strong)] px-2.5 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {friend.avatar_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={friend.avatar_url}
+                          alt={friendName}
+                          className="h-7 w-7 shrink-0 rounded-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-[11px] font-bold text-[var(--accent)]">
+                          {friendName.charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-[var(--text-primary)]">
+                          {friendName}
+                        </p>
+                        {friend.email && (
+                          <p className="truncate text-[10px] text-[var(--text-muted)]">
+                            {friend.email}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isBusy || invitingUserId !== null}
+                      onClick={() => void handleInviteFriend(friend)}
+                      className="shrink-0 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      {isInviting ? "..." : "Mời"}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* 6. Thành viên */}
       <section>
         <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
           Thành viên ({conversation.members.length})

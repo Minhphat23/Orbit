@@ -53,7 +53,7 @@ export function compressImageToBlob(
 export async function uploadCompressedMedia(
   userId: string,
   file: File,
-  folder: "chat" | "group-avatar" | "chat-bg" | "locket"
+  folder: "chat" | "group-avatar" | "chat-bg"
 ): Promise<string> {
   const maxDim = folder === "group-avatar" ? 512 : 1080;
   const blob = await compressImageToBlob(file, maxDim, 0.76);
@@ -66,6 +66,31 @@ export async function uploadCompressedMedia(
   if (error) {
     throw new Error(
       `Không tải được ảnh (hãy chạy supabase/superapp_s1.sql): ${error.message}`
+    );
+  }
+
+  const { data } = supabase.storage.from("media").getPublicUrl(filePath);
+  return data.publicUrl;
+}
+
+export async function uploadVoiceNote(
+  userId: string,
+  blob: Blob
+): Promise<string> {
+  if (blob.size > 4 * 1024 * 1024) {
+    throw new Error("Tin nhắn thoại quá lớn (tối đa 60 giây).");
+  }
+  const mime = blob.type || "audio/webm";
+  const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
+  const filePath = `${userId}/voice-${Date.now()}.${ext}`;
+
+  const { error } = await supabase.storage
+    .from("media")
+    .upload(filePath, blob, { contentType: mime, upsert: false });
+
+  if (error) {
+    throw new Error(
+      `Không tải được tin nhắn thoại (hãy chạy supabase/superapp_v7.sql): ${error.message}`
     );
   }
 
