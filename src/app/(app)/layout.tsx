@@ -1,16 +1,26 @@
 "use client";
 
-import React, { Suspense, useEffect } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AuthGuard } from "@/components/AuthGuard";
 import { Avatar } from "@/components/Avatar";
+import {
+  CallModal,
+  type IncomingCallPayload,
+} from "@/components/CallModal";
 import { FloatingChatBubbles } from "@/components/FloatingChatBubbles";
 import { OrbitLogo } from "@/components/OrbitLogo";
 import { PinLockOverlay } from "@/components/PinLockOverlay";
 import { useOrbit } from "@/components/ThemeProvider";
+import {
+  UNREAD_UPDATED_EVENT,
+  isConversationUnread,
+  listMyConversations,
+} from "@/lib/chat";
 import { registerOrbitServiceWorker } from "@/lib/notifications";
 import { getDisplayName } from "@/lib/profile";
+import { supabase } from "@/lib/supabase";
 
 const NAV_ITEMS = [
   {
@@ -48,16 +58,101 @@ const NAV_ITEMS = [
 
 function OrbitShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { profile, userEmail, theme, toggleTheme } = useOrbit();
+  const { userId, profile, userEmail, theme, toggleTheme } = useOrbit();
   const displayName = getDisplayName(profile, userEmail);
+
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [globalIncomingCall, setGlobalIncomingCall] =
+    useState<IncomingCallPayload | null>(null);
 
   useEffect(() => {
     void registerOrbitServiceWorker();
   }, []);
 
+  // Global Unread Counter (Messenger/Zalo style badge on Đoạn chat tab)
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+
+    const refreshUnread = async () => {
+      try {
+        const list = await listMyConversations(userId);
+        if (!active) return;
+        const count = list.filter((c) => isConversationUnread(c, userId)).length;
+        setUnreadCount(count);
+      } catch {
+        // ignore transient errors
+      }
+    };
+
+    const rafId = requestAnimationFrame(() => void refreshUnread());
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") void refreshUnread();
+    }, 8000);
+    const onUnreadEvt = () => void refreshUnread();
+
+    window.addEventListener(UNREAD_UPDATED_EVENT, onUnreadEvt);
+    window.addEventListener("focus", onUnreadEvt);
+    return () => {
+      active = false;
+      cancelAnimationFrame(rafId);
+      clearInterval(interval);
+      window.removeEventListener(UNREAD_UPDATED_EVENT, onUnreadEvt);
+      window.removeEventListener("focus", onUnreadEvt);
+    };
+  }, [userId, pathname]);
+
+  // Global Incoming Call Listener (instant ring < 100ms regardless of current screen!)
+  useEffect(() => {
+    if (!userId) return;
+    const ch = supabase
+      .channel(`orbit_user_ring_${userId}`, {
+        config: { broadcast: { self: false } },
+      })
+      .on("broadcast", { event: "call_offer" }, (msg) => {
+        const data = msg.payload as IncomingCallPayload | undefined;
+        if (!data || data.callerId === userId || !data.offer) return;
+        setGlobalIncomingCall((prev) =>
+          prev && prev.callId === data.callId ? prev : data
+        );
+      })
+      .on("broadcast", { event: "call_end" }, (msg) => {
+        const data = msg.payload as { callId?: string } | undefined;
+        setGlobalIncomingCall((prev) => {
+          if (!prev) return null;
+          if (!data?.callId || data.callId === prev.callId) return null;
+          return prev;
+        });
+      })
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(ch);
+    };
+  }, [userId]);
+
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-page text-ink">
       <PinLockOverlay />
+
+      {/* Global Incoming Call Overlay */}
+      {userId && globalIncomingCall && (
+        <CallModal
+          open
+          mode={globalIncomingCall.mode || "audio"}
+          direction="incoming"
+          conversationId={globalIncomingCall.conversationId}
+          peerUserId={globalIncomingCall.callerId}
+          peerName={globalIncomingCall.callerName || "Người dùng Orbit"}
+          peerAvatar={globalIncomingCall.callerAvatar}
+          myUserId={userId}
+          myName={displayName}
+          myAvatar={profile?.avatar_url}
+          incomingOffer={globalIncomingCall}
+          onClose={() => setGlobalIncomingCall(null)}
+        />
+      )}
+
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden w-[72px] shrink-0 flex-col items-center justify-between border-r border-line bg-surface py-4 md:flex">
         <div className="flex flex-col items-center gap-5">
@@ -67,19 +162,26 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
 
           <nav className="flex flex-col items-center gap-2" aria-label="Điều hướng chính">
             {NAV_ITEMS.map((item) => {
-              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const active =
+                pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const showBadge = item.href === "/chat" && unreadCount > 0;
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   title={item.label}
-                  className={`flex h-11 w-11 items-center justify-center rounded-2xl transition ${
+                  className={`relative flex h-11 w-11 items-center justify-center rounded-2xl transition ${
                     active
                       ? "bg-cobalt text-white"
                       : "text-muted hover:bg-bubble-in hover:text-ink"
                   }`}
                 >
                   {item.icon}
+                  {showBadge && (
+                    <span className="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-cobalt px-1 text-[10px] font-bold text-white ring-2 ring-surface">
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -90,7 +192,11 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={toggleTheme}
-            title={theme === "dark" ? "Chuyển sang Chế độ Sáng" : "Chuyển sang Chế độ Tối"}
+            title={
+              theme === "dark"
+                ? "Chuyển sang Chế độ Sáng"
+                : "Chuyển sang Chế độ Tối"
+            }
             className="flex h-10 w-10 items-center justify-center rounded-2xl border border-line bg-page text-muted transition hover:text-ink"
           >
             {theme === "dark" ? (
@@ -125,16 +231,25 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
         className="porcelain-glass fixed inset-x-0 bottom-0 z-20 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-start justify-around border-t border-line px-2 pt-1.5 pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         {NAV_ITEMS.map((item) => {
-          const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+          const active =
+            pathname === item.href || pathname.startsWith(`${item.href}/`);
+          const showBadge = item.href === "/chat" && unreadCount > 0;
           return (
             <Link
               key={item.href}
               href={item.href}
-              className={`flex min-w-[76px] flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1.5 text-[11px] font-medium transition ${
+              className={`relative flex min-w-[76px] flex-col items-center justify-center gap-0.5 rounded-2xl px-3 py-1.5 text-[11px] font-medium transition ${
                 active ? "bg-cobalt-tint text-cobalt" : "text-muted"
               }`}
             >
-              {item.icon}
+              <div className="relative">
+                {item.icon}
+                {showBadge && (
+                  <span className="absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-cobalt px-1 text-[9px] font-bold text-white">
+                    {unreadCount > 9 ? "9+" : unreadCount}
+                  </span>
+                )}
+              </div>
               <span>{item.label}</span>
             </Link>
           );

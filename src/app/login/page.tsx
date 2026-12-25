@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Avatar } from "@/components/Avatar";
 import { OrbitLogo } from "@/components/OrbitLogo";
@@ -18,8 +18,6 @@ function LoginForm() {
   const { authReady, userId, theme, toggleTheme } = useOrbit();
 
   const [mode, setMode] = useState<"signin" | "signup">("signin");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [recentAccounts, setRecentAccounts] = useState<RecentAccount[]>([]);
@@ -27,6 +25,11 @@ function LoginForm() {
     type: "error" | "info";
     text: string;
   } | null>(null);
+
+  // Uncontrolled refs prevent Android Vietnamese IME (Samsung Keyboard / Gboard Telex)
+  // composition buffer from stalling or leaking text into the password field.
+  const emailRef = useRef<HTMLInputElement | null>(null);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
 
   const urlError =
     searchParams.get("error_description") || searchParams.get("error");
@@ -68,7 +71,11 @@ function LoginForm() {
       return;
     }
     setMode("signin");
-    setEmail(acc.email);
+    if (emailRef.current) emailRef.current.value = acc.email;
+    if (passwordRef.current) {
+      passwordRef.current.value = "";
+      passwordRef.current.focus();
+    }
     setMessage({
       type: "info",
       text: `Nhập mật khẩu để đăng nhập lại vào ${acc.email}.`,
@@ -85,21 +92,31 @@ function LoginForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password) return;
+    const email = (emailRef.current?.value ?? "").trim();
+    const password = passwordRef.current?.value ?? "";
+    if (!email || !password) {
+      setMessage({ type: "error", text: "Vui lòng nhập đầy đủ email và mật khẩu." });
+      return;
+    }
+    if (!email.includes("@")) {
+      setMessage({ type: "error", text: "Email không hợp lệ." });
+      return;
+    }
+
     setLoading(true);
     setMessage(null);
 
     try {
       if (mode === "signin") {
         const { error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+          email,
           password,
         });
         if (error) throw error;
         router.replace("/chat");
       } else {
         const { error } = await supabase.auth.signUp({
-          email: email.trim(),
+          email,
           password,
         });
         if (error) throw error;
@@ -251,28 +268,35 @@ function LoginForm() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-3">
+          <form onSubmit={handleSubmit} className="space-y-3" noValidate>
             <input
+              ref={emailRef}
               id="orbit-email"
-              type="email"
-              required
-              autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              name="email"
+              type="text"
+              inputMode="email"
+              autoComplete="username"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              enterKeyHint="next"
               placeholder="Email"
               className="w-full rounded-xl border border-line bg-page px-3.5 py-2.5 text-sm text-ink placeholder:text-muted outline-none transition focus:border-cobalt"
             />
 
             <input
+              ref={passwordRef}
               id="orbit-password"
+              name="password"
               type="password"
-              required
               minLength={6}
               autoComplete={
                 mode === "signin" ? "current-password" : "new-password"
               }
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              enterKeyHint="done"
               placeholder="Mật khẩu"
               className="w-full rounded-xl border border-line bg-page px-3.5 py-2.5 text-sm text-ink placeholder:text-muted outline-none transition focus:border-cobalt"
             />

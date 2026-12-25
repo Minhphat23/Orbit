@@ -4,13 +4,21 @@ import React, { useEffect, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import {
   ORBIT_CHAT_THEMES,
+  blockUser,
   getConversationAvatar,
   getConversationTitle,
   getMemberDisplayName,
+  isConversationArchived,
+  isConversationHidden,
+  isConversationPinned,
   leaveConversation,
   listConversationMediaAndFiles,
   searchMessagesInConversation,
+  toggleArchiveConversation,
   toggleConversationMute,
+  toggleConversationPin,
+  toggleHideConversation,
+  toggleManualUnread,
   updateConversation,
   updateMemberNickname,
 } from "@/lib/chat";
@@ -106,6 +114,67 @@ export function ChatInfoPanel({
   );
   const [nickInput, setNickInput] = useState("");
   const [savingNick, setSavingNick] = useState(false);
+
+  const [pinnedOverride, setPinnedOverride] = useState<boolean | null>(null);
+  const [archivedOverride, setArchivedOverride] = useState<boolean | null>(null);
+  const [hiddenOverride, setHiddenOverride] = useState<boolean | null>(null);
+
+  const isPinned = pinnedOverride ?? isConversationPinned(conversation, userId);
+  const isArchived =
+    archivedOverride ?? isConversationArchived(conversation, userId);
+  const isHidden = hiddenOverride ?? isConversationHidden(conversation, userId);
+  const otherMember = !conversation.is_group
+    ? conversation.members.find((m) => m.user_id !== userId) ?? null
+    : null;
+
+  const handleTogglePin = async () => {
+    const next = !isPinned;
+    setPinnedOverride(next);
+    await toggleConversationPin(conversation.id, userId, next);
+    onUpdated();
+    setStatus(next ? "Đã ghim đoạn chat lên đầu danh sách." : "Đã bỏ ghim đoạn chat.");
+  };
+
+  const handleMarkUnread = async () => {
+    await toggleManualUnread(conversation.id, userId, true);
+    onUpdated();
+    setStatus("Đã đánh dấu chưa đọc.");
+  };
+
+  const handleToggleArchive = async () => {
+    const next = !isArchived;
+    setArchivedOverride(next);
+    await toggleArchiveConversation(conversation.id, userId, next);
+    onUpdated();
+    setStatus(next ? "Đã chuyển vào kho Lưu trữ." : "Đã bỏ lưu trữ đoạn chat.");
+  };
+
+  const handleToggleHide = async () => {
+    const next = !isHidden;
+    setHiddenOverride(next);
+    await toggleHideConversation(conversation.id, userId, next);
+    onUpdated();
+    setStatus(
+      next
+        ? "Đã ẩn cuộc trò chuyện (xem lại trong tab Lưu trữ)."
+        : "Đã bỏ ẩn cuộc trò chuyện."
+    );
+  };
+
+  const handleBlockOther = async () => {
+    if (!otherMember) return;
+    if (!confirm(`Bạn có chắc muốn chặn ${getMemberDisplayName(otherMember)}?`)) {
+      return;
+    }
+    try {
+      await blockUser(userId, otherMember.user_id);
+      await toggleArchiveConversation(conversation.id, userId, true);
+      setStatus("Đã chặn người dùng này. Bạn có thể bỏ chặn trong mục Mọi người.");
+      onUpdated();
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Không thể chặn người dùng.");
+    }
+  };
 
   const title = getConversationTitle(conversation, userId);
   const avatarUrl = getConversationAvatar(conversation, userId);
@@ -411,6 +480,36 @@ export function ChatInfoPanel({
             {status}
           </p>
         )}
+
+        {/* Pin Conversation Toggle (works on mobile & PC) */}
+        <div className="flex items-center justify-between rounded-xl border border-line bg-page px-3 py-2.5">
+          <div className="min-w-0 pr-2">
+            <p className="text-xs font-semibold text-ink">
+              📌 Ghim lên đầu danh sách
+            </p>
+            <p className="text-[11px] text-muted">
+              {isPinned
+                ? "Đang ghim bạn bè / nhóm này ở trên cùng"
+                : "Luôn giữ cuộc trò chuyện này ở đầu"}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isPinned}
+            aria-label="Ghim đoạn chat"
+            onClick={() => void handleTogglePin()}
+            className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition ${
+              isPinned ? "bg-cobalt" : "bg-line"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-surface transition ${
+                isPinned ? "translate-x-5" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
 
         {/* Per-Conversation Mute Toggle */}
         <div className="flex items-center justify-between rounded-xl border border-line bg-page px-3 py-2.5">
@@ -796,6 +895,45 @@ export function ChatInfoPanel({
               );
             })}
           </div>
+        </div>
+
+        {/* Privacy & Organization Actions */}
+        <div className="space-y-2 border-t border-line pt-4">
+          <button
+            type="button"
+            onClick={() => void handleMarkUnread()}
+            className="w-full rounded-xl border border-line bg-page px-3 py-2 text-left text-xs font-medium text-ink transition hover:border-cobalt/40"
+          >
+            🔵 Đánh dấu chưa đọc
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleArchive()}
+            className="w-full rounded-xl border border-line bg-page px-3 py-2 text-left text-xs font-medium text-ink transition hover:border-cobalt/40"
+          >
+            {isArchived ? "📂 Bỏ lưu trữ đoạn chat" : "📦 Lưu trữ đoạn chat"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleHide()}
+            className="w-full rounded-xl border border-line bg-page px-3 py-2 text-left text-xs font-medium text-ink transition hover:border-cobalt/40"
+          >
+            {isHidden ? "👁️ Hiện lại cuộc trò chuyện" : "🙈 Ẩn cuộc trò chuyện"}
+          </button>
+          {otherMember && (
+            <button
+              type="button"
+              onClick={() => void handleBlockOther()}
+              className="w-full rounded-xl border px-3 py-2 text-left text-xs font-semibold transition"
+              style={{
+                borderColor: "var(--danger)",
+                color: "var(--danger)",
+                backgroundColor: "var(--danger-bg)",
+              }}
+            >
+              🚫 Chặn {getMemberDisplayName(otherMember)}
+            </button>
+          )}
         </div>
 
         {/* Leave Group */}

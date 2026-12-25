@@ -2,6 +2,12 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import {
+  OrbitStickerView,
+  isStickerMessage,
+} from "@/components/StickerPicker";
+import { VoicePlayer } from "@/components/VoicePlayer";
+import { callOrbitAi } from "@/lib/aiClient";
 import { QUICK_REACTIONS } from "@/lib/chat";
 import { formatFileSize } from "@/lib/media";
 import type { Message } from "@/types/orbit";
@@ -10,6 +16,96 @@ export interface SeenUser {
   user_id: string;
   name: string;
   avatar_url?: string;
+}
+
+interface LinkPreviewData {
+  title: string;
+  description: string;
+  image: string;
+  siteName: string;
+  url: string;
+}
+
+const linkPreviewCache = new Map<string, LinkPreviewData | null>();
+const URL_REGEX = /(https?:\/\/[^\s<>"{}|\\^`[\]]+)/i;
+
+function extractFirstUrl(text?: string | null): string | null {
+  if (!text) return null;
+  const m = text.match(URL_REGEX);
+  return m ? m[1] : null;
+}
+
+function LinkPreviewCard({ url, isMine }: { url: string; isMine: boolean }) {
+  const [preview, setPreview] = useState<LinkPreviewData | null>(() =>
+    linkPreviewCache.has(url) ? linkPreviewCache.get(url) ?? null : null
+  );
+
+  useEffect(() => {
+    if (linkPreviewCache.has(url)) return;
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await callOrbitAi<LinkPreviewData>("/api/link-preview", {
+          url,
+        });
+        const valid = res?.title ? res : null;
+        linkPreviewCache.set(url, valid);
+        if (active && valid) setPreview(valid);
+      } catch {
+        linkPreviewCache.set(url, null);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [url]);
+
+  if (!preview) return null;
+
+  return (
+    <a
+      href={preview.url || url}
+      target="_blank"
+      rel="noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className={`mt-1.5 block overflow-hidden rounded-2xl border text-left transition ${
+        isMine
+          ? "border-white/25 bg-white/10 text-white hover:bg-white/15"
+          : "border-line bg-surface text-ink hover:border-cobalt/40"
+      }`}
+    >
+      {preview.image && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={preview.image}
+          alt={preview.title}
+          className="h-28 w-full object-cover"
+        />
+      )}
+      <div className="px-3 py-2">
+        <p
+          className={`text-[10px] font-semibold uppercase tracking-wide ${
+            isMine ? "text-white/75" : "text-stone-blue"
+          }`}
+        >
+          {preview.siteName}
+        </p>
+        <p className="mt-0.5 line-clamp-2 text-xs font-semibold">
+          {preview.title}
+        </p>
+        {preview.description && (
+          <p
+            className={`mt-0.5 line-clamp-2 text-[11px] ${
+              isMine ? "text-white/80" : "text-muted"
+            }`}
+          >
+            {preview.description}
+          </p>
+        )}
+      </div>
+    </a>
+  );
 }
 
 interface MessageBubbleProps {
@@ -30,6 +126,8 @@ interface MessageBubbleProps {
   onPin: (msg: Message) => void;
   onEdit: (msg: Message) => void;
   onUnsend: (msg: Message) => void;
+  onRetry?: (msg: Message) => void;
+  onCallBack?: (mode: "audio" | "video") => void;
 }
 
 const SWIPE_THRESHOLD = 46;
@@ -49,7 +147,7 @@ function vibrate(ms: number): void {
     try {
       navigator.vibrate(ms);
     } catch {
-      // ignore unsupported vibration
+      // ignore
     }
   }
 }
@@ -72,6 +170,8 @@ export function MessageBubble({
   onPin,
   onEdit,
   onUnsend,
+  onRetry,
+  onCallBack,
 }: MessageBubbleProps) {
   const [swipeX, setSwipeX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
@@ -86,6 +186,7 @@ export function MessageBubble({
   const hapticFiredRef = useRef(false);
   const swipeXRef = useRef(0);
   const hoveredIdxRef = useRef<number | null>(null);
+  const lastTapRef = useRef<number>(0);
 
   const clearLongPress = () => {
     if (longPressTimerRef.current) {
@@ -135,7 +236,7 @@ export function MessageBubble({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (msg.is_unsent) return;
+    if (msg.is_unsent || msg.optimisticStatus) return;
     const target = e.target as HTMLElement;
     if (target.closest("audio") || target.closest("button") || target.closest("a")) {
       return;
@@ -179,7 +280,6 @@ export function MessageBubble({
       clearLongPress();
     }
 
-    // Others: Left -> Right (dx > 0) | Mine: Right -> Left (dx < 0)
     const validDirection = isMine ? dx < -8 : dx > 8;
     if (
       gestureModeRef.current === "idle" &&
@@ -216,6 +316,7 @@ export function MessageBubble({
 
     const mode = gestureModeRef.current;
     gestureModeRef.current = "idle";
+    const startPt = startPointRef.current;
     startPointRef.current = null;
 
     if (mode === "react") {
@@ -235,6 +336,19 @@ export function MessageBubble({
       if (reached) {
         onReply(msg);
       }
+      return;
+    }
+
+    // Double-tap ❤️ quick reaction (Messenger / Instagram feel)
+    if (startPt && Math.hypot(e.clientX - startPt.x, e.clientY - startPt.y) < 10) {
+      const now = e.timeStamp;
+      if (now - lastTapRef.current < 320) {
+        lastTapRef.current = 0;
+        vibrate(15);
+        onReact(msg, "❤️");
+      } else {
+        lastTapRef.current = now;
+      }
     }
   };
 
@@ -246,13 +360,20 @@ export function MessageBubble({
   const swipeProgress = Math.min(1, Math.abs(swipeX) / SWIPE_THRESHOLD);
   const albumImages =
     msg.attachments && msg.attachments.length > 1 ? msg.attachments : [];
+  const stickerId = !msg.is_unsent ? isStickerMessage(msg.content) : null;
+  const firstUrl =
+    !msg.is_unsent && !stickerId ? extractFirstUrl(msg.content) : null;
+  const isCallCard =
+    !msg.is_unsent &&
+    (msg.content?.startsWith("📞 Cuộc gọi") ||
+      msg.content?.startsWith("📹 Cuộc gọi"));
 
   return (
     <div
       id={`msg-${msg.id}`}
       className={`group relative flex flex-col select-none rounded-2xl transition-colors ${
         highlighted ? "bg-cobalt-tint/60 py-1" : ""
-      }`}
+      } ${msg.optimisticStatus === "sending" ? "opacity-70" : ""}`}
     >
       <div
         className={`relative flex items-end gap-2 ${
@@ -355,15 +476,17 @@ export function MessageBubble({
               ↩{" "}
               {repliedMsg.is_unsent
                 ? "Tin nhắn đã thu hồi"
-                : repliedMsg.content ||
-                  (repliedMsg.audio_url
-                    ? "Tin nhắn thoại"
-                    : repliedMsg.file_name || "Hình ảnh")}
+                : isStickerMessage(repliedMsg.content)
+                  ? "Sticker Orbit"
+                  : repliedMsg.content ||
+                    (repliedMsg.audio_url
+                      ? "Tin nhắn thoại"
+                      : repliedMsg.file_name || "Hình ảnh")}
             </div>
           )}
 
           <div className="relative flex items-center gap-1.5">
-            {isMine && !msg.is_unsent && (
+            {isMine && !msg.is_unsent && !msg.optimisticStatus && (
               <div className="hidden items-center gap-0.5 md:group-hover:flex">
                 <button
                   type="button"
@@ -388,13 +511,46 @@ export function MessageBubble({
               <div className="rounded-[20px] border border-line bg-page px-3.5 py-2 text-xs italic text-muted">
                 Tin nhắn đã được thu hồi
               </div>
+            ) : stickerId ? (
+              <div className="flex flex-col items-end">
+                <OrbitStickerView stickerId={stickerId} />
+                <span className="mt-1 px-1 text-[10px] text-muted">
+                  {formatShortTime(msg.created_at)}
+                </span>
+              </div>
+            ) : isCallCard ? (
+              <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5 text-ink">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-cobalt-tint text-base text-cobalt">
+                  {msg.content.startsWith("📹") ? "📹" : "📞"}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-ink">{msg.content}</p>
+                  <p className="text-[10px] text-muted">
+                    {formatShortTime(msg.created_at)}
+                  </p>
+                </div>
+                {onCallBack && !isGroup && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCallBack(
+                        msg.content.startsWith("📹") ? "video" : "audio"
+                      );
+                    }}
+                    className="ml-1 shrink-0 rounded-full bg-cobalt px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-cobalt-hover"
+                  >
+                    Gọi lại
+                  </button>
+                )}
+              </div>
             ) : (
               <div
                 className={`rounded-[20px] px-3.5 py-2 text-sm leading-relaxed ${
                   isMine ? "bg-cobalt text-white" : "bg-bubble-in text-ink"
                 }`}
               >
-                {/* Multi-Photo Album Grid (2-6 photos) */}
+                {/* Multi-Photo Album Grid */}
                 {albumImages.length > 1 ? (
                   <div
                     className={`mb-1.5 grid gap-1.5 ${
@@ -434,17 +590,14 @@ export function MessageBubble({
                   />
                 ) : null}
 
-                {/* Voice Message */}
+                {/* Custom Waveform Voice Player (1x / 1.5x / 2x) */}
                 {msg.audio_url && (
-                  <audio
-                    controls
-                    src={msg.audio_url}
-                    onClick={(e) => e.stopPropagation()}
-                    className="mb-1 h-9 w-[210px] max-w-full"
-                  />
+                  <div className="mb-1">
+                    <VoicePlayer src={msg.audio_url} isMine={isMine} />
+                  </div>
                 )}
 
-                {/* Document File Attachment Card */}
+                {/* Document File Attachment */}
                 {msg.file_url && (
                   <a
                     href={msg.file_url}
@@ -510,13 +663,20 @@ export function MessageBubble({
                   </p>
                 )}
 
+                {/* Auto Link Preview Card */}
+                {firstUrl && <LinkPreviewCard url={firstUrl} isMine={isMine} />}
+
                 <div
                   className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${
                     isMine ? "text-white/75" : "text-muted"
                   }`}
                 >
                   {msg.edited_at && <span>Đã sửa</span>}
-                  <span>{formatShortTime(msg.created_at)}</span>
+                  {msg.optimisticStatus === "sending" ? (
+                    <span>Đang gửi...</span>
+                  ) : (
+                    <span>{formatShortTime(msg.created_at)}</span>
+                  )}
                 </div>
               </div>
             )}
@@ -543,13 +703,29 @@ export function MessageBubble({
             )}
           </div>
 
-          {/* Long-Press Action Menu (Copy, Forward, Pin, Edit, Unsend) */}
+          {/* Failed Optimistic Message Retry Button (Signal pattern) */}
+          {msg.optimisticStatus === "failed" && onRetry && (
+            <button
+              type="button"
+              onClick={() => onRetry(msg)}
+              className="mt-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+              style={{
+                borderColor: "var(--danger)",
+                backgroundColor: "var(--danger-bg)",
+                color: "var(--danger)",
+              }}
+            >
+              ! Gửi thất bại — Bấm thử lại
+            </button>
+          )}
+
+          {/* Long-Press Action Menu */}
           {dockOpen && !msg.is_unsent && (
             <div
               ref={menuRef}
               className="porcelain-glass mt-1.5 z-30 flex flex-wrap items-center gap-1 rounded-2xl border border-line p-1.5 text-[11px] font-semibold text-ink"
             >
-              {msg.content && (
+              {msg.content && !stickerId && (
                 <button
                   type="button"
                   onClick={() => {
@@ -581,7 +757,7 @@ export function MessageBubble({
               >
                 Ghim
               </button>
-              {isMine && msg.content && (
+              {isMine && msg.content && !stickerId && (
                 <button
                   type="button"
                   onClick={() => {

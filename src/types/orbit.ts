@@ -32,6 +32,10 @@ export interface ConversationMember {
   last_read_at?: string | null;
   nickname?: string;
   is_muted?: boolean;
+  is_pinned?: boolean;
+  is_archived?: boolean;
+  is_hidden?: boolean;
+  manual_unread?: boolean;
   username?: string;
   avatar_url?: string;
 }
@@ -67,6 +71,7 @@ export interface Message {
   reply_to_id?: string | null;
   edited_at?: string | null;
   is_unsent?: boolean;
+  optimisticStatus?: "sending" | "failed";
   created_at: string;
   reactions?: MessageReaction[];
 }
@@ -114,4 +119,30 @@ export interface UserNote {
   expires_at: string;
   username?: string;
   avatar_url?: string;
+}
+
+export interface ChatReminder {
+  id: string;
+  conversation_id: string;
+  created_by: string;
+  title: string;
+  remind_at: string;
+  created_at: string;
+}
+
+export interface ScheduledMessage {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  sender_name: string;
+  content: string;
+  send_at: string;
+  sent: boolean;
+  created_at: string;
+}
+
+export interface BlockedUser {
+  blocker_id: string;
+  blocked_id: string;
+  created_at: string;
 }

@@ -2,14 +2,17 @@ import type React from "react";
 import { discoverUsers, inviteUserToConversation } from "@/lib/friends";
 import { supabase } from "@/lib/supabase";
 import type {
+  BlockedUser,
   ChatPoll,
   ChatPollVote,
+  ChatReminder,
   Conversation,
   ConversationMember,
   ConversationWithDetails,
   Message,
   MessageLocation,
   MessageReaction,
+  ScheduledMessage,
   UserNote,
 } from "@/types/orbit";
 
@@ -161,6 +164,10 @@ export async function listMyConversations(
       last_read_at: (raw.last_read_at as string | null) ?? null,
       nickname: (raw.nickname as string) || "",
       is_muted: Boolean(raw.is_muted),
+      is_pinned: Boolean(raw.is_pinned),
+      is_archived: Boolean(raw.is_archived),
+      is_hidden: Boolean(raw.is_hidden),
+      manual_unread: Boolean(raw.manual_unread),
       username: prof?.username || "",
       avatar_url: prof?.avatar_url || "",
     });
@@ -350,15 +357,387 @@ export async function pinMessage(
   }
 }
 
+const PINNED_STORAGE_KEY = "orbit_pinned_convs";
+const ARCHIVED_STORAGE_KEY = "orbit_archived_convs";
+const HIDDEN_STORAGE_KEY = "orbit_hidden_convs";
+const MANUAL_UNREAD_KEY = "orbit_manual_unread_convs";
+const LOCAL_READ_STORAGE_KEY = "orbit_local_read_at";
+export const UNREAD_UPDATED_EVENT = "orbit_unread_updated";
+
+function readIdSet(key: string): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeIdSet(key: string, id: string, add: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    const set = readIdSet(key);
+    if (add) set.add(id);
+    else set.delete(id);
+    localStorage.setItem(key, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getLocalPinnedIds(): Set<string> {
+  return readIdSet(PINNED_STORAGE_KEY);
+}
+
+export function setLocalPinnedId(convId: string, pinned: boolean): void {
+  writeIdSet(PINNED_STORAGE_KEY, convId, pinned);
+}
+
+export function isConversationArchived(
+  conv: ConversationWithDetails,
+  userId: string
+): boolean {
+  const mem = conv.members.find((m) => m.user_id === userId);
+  return Boolean(mem?.is_archived) || readIdSet(ARCHIVED_STORAGE_KEY).has(conv.id);
+}
+
+export function isConversationHidden(
+  conv: ConversationWithDetails,
+  userId: string
+): boolean {
+  const mem = conv.members.find((m) => m.user_id === userId);
+  return Boolean(mem?.is_hidden) || readIdSet(HIDDEN_STORAGE_KEY).has(conv.id);
+}
+
+export function isConversationManuallyUnread(
+  conv: ConversationWithDetails,
+  userId: string
+): boolean {
+  const mem = conv.members.find((m) => m.user_id === userId);
+  return Boolean(mem?.manual_unread) || readIdSet(MANUAL_UNREAD_KEY).has(conv.id);
+}
+
+export function isMyCloudConversation(
+  conv: ConversationWithDetails,
+  userId: string
+): boolean {
+  return (
+    !conv.is_group &&
+    conv.name === "Cloud của tôi" &&
+    conv.members.length === 1 &&
+    conv.members[0]?.user_id === userId
+  );
+}
+
+export function getLocalReadMap(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_READ_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setLocalReadNow(convId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const map = getLocalReadMap();
+    map[convId] = new Date().toISOString();
+    localStorage.setItem(LOCAL_READ_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent(UNREAD_UPDATED_EVENT));
+  } catch {
+    // ignore
+  }
+}
+
+export function isConversationPinned(
+  conv: ConversationWithDetails,
+  userId: string
+): boolean {
+  const mem = conv.members.find((m) => m.user_id === userId);
+  if (mem?.is_pinned) return true;
+  return getLocalPinnedIds().has(conv.id);
+}
+
+export function isConversationUnread(
+  conv: ConversationWithDetails,
+  userId: string
+): boolean {
+  if (isConversationManuallyUnread(conv, userId)) return true;
+  if (!conv.last_message_text?.trim() || !conv.last_message_at) return false;
+  const msgTime = new Date(conv.last_message_at).getTime();
+  if (Number.isNaN(msgTime)) return false;
+
+  const mem = conv.members.find((m) => m.user_id === userId);
+  const serverRead = mem?.last_read_at ? new Date(mem.last_read_at).getTime() : 0;
+  const localReadStr = getLocalReadMap()[conv.id];
+  const localRead = localReadStr ? new Date(localReadStr).getTime() : 0;
+  const lastRead = Math.max(serverRead || 0, localRead || 0);
+
+  return msgTime > lastRead + 1500;
+}
+
+export async function toggleConversationPin(
+  conversationId: string,
+  userId: string,
+  pinned: boolean
+): Promise<void> {
+  setLocalPinnedId(conversationId, pinned);
+  await supabase
+    .from("conversation_members")
+    .update({ is_pinned: pinned })
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId);
+}
+
+export async function toggleArchiveConversation(
+  conversationId: string,
+  userId: string,
+  archived: boolean
+): Promise<void> {
+  writeIdSet(ARCHIVED_STORAGE_KEY, conversationId, archived);
+  await supabase
+    .from("conversation_members")
+    .update({ is_archived: archived })
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId);
+}
+
+export async function toggleHideConversation(
+  conversationId: string,
+  userId: string,
+  hidden: boolean
+): Promise<void> {
+  writeIdSet(HIDDEN_STORAGE_KEY, conversationId, hidden);
+  await supabase
+    .from("conversation_members")
+    .update({ is_hidden: hidden })
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId);
+}
+
+export async function toggleManualUnread(
+  conversationId: string,
+  userId: string,
+  unread: boolean
+): Promise<void> {
+  writeIdSet(MANUAL_UNREAD_KEY, conversationId, unread);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(UNREAD_UPDATED_EVENT));
+  }
+  await supabase
+    .from("conversation_members")
+    .update({ manual_unread: unread })
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId);
+}
+
 export async function markConversationRead(
   conversationId: string,
   userId: string
 ): Promise<void> {
+  writeIdSet(MANUAL_UNREAD_KEY, conversationId, false);
+  setLocalReadNow(conversationId);
   await supabase
     .from("conversation_members")
-    .update({ last_read_at: new Date().toISOString() })
+    .update({ last_read_at: new Date().toISOString(), manual_unread: false })
     .eq("conversation_id", conversationId)
     .eq("user_id", userId);
+}
+
+// Cloud của tôi (Self-chat synced across devices)
+export async function getOrCreateMyCloud(
+  userId: string,
+  userEmail?: string | null
+): Promise<string> {
+  const rpcRes = await supabase.rpc("get_or_create_my_cloud");
+  if (!rpcRes.error && rpcRes.data) {
+    return extractConversationId(rpcRes.data);
+  }
+  // Fallback: create directly via tables if orbit_v4.sql hasn't been run yet
+  const existing = await listMyConversations(userId);
+  const found = existing.find((c) => isMyCloudConversation(c, userId));
+  if (found) return found.id;
+
+  const { data: conv, error: convErr } = await supabase
+    .from("conversations")
+    .insert({
+      name: "Cloud của tôi",
+      is_group: false,
+      avatar_url: "",
+      wallpaper: "delft-mist",
+      created_by: userId,
+    })
+    .select("id")
+    .single();
+  if (convErr || !conv) {
+    throw new Error(convErr?.message || "Không thể tạo Cloud của tôi.");
+  }
+  await supabase.from("conversation_members").insert({
+    conversation_id: conv.id,
+    user_id: userId,
+    user_email: userEmail || "",
+    role: "admin",
+  });
+  setLocalPinnedId(conv.id as string, true);
+  return conv.id as string;
+}
+
+// Blocked users
+export async function listBlockedUsers(userId: string): Promise<BlockedUser[]> {
+  const { data, error } = await supabase
+    .from("blocked_users")
+    .select("*")
+    .eq("blocker_id", userId);
+  if (error) return [];
+  return (data ?? []) as BlockedUser[];
+}
+
+export async function blockUser(
+  blockerId: string,
+  blockedId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from("blocked_users")
+    .upsert({ blocker_id: blockerId, blocked_id: blockedId });
+  if (error) {
+    throw new Error("Hãy chạy orbit_v4.sql trên Supabase để chặn người dùng.");
+  }
+}
+
+export async function unblockUser(
+  blockerId: string,
+  blockedId: string
+): Promise<void> {
+  await supabase
+    .from("blocked_users")
+    .delete()
+    .eq("blocker_id", blockerId)
+    .eq("blocked_id", blockedId);
+}
+
+// Reminders (Zalo-style)
+export async function listReminders(
+  conversationId: string
+): Promise<ChatReminder[]> {
+  const { data, error } = await supabase
+    .from("chat_reminders")
+    .select("*")
+    .eq("conversation_id", conversationId)
+    .order("remind_at", { ascending: true })
+    .limit(10);
+  if (error) return [];
+  return (data ?? []) as ChatReminder[];
+}
+
+export async function createReminder(
+  conversationId: string,
+  createdBy: string,
+  title: string,
+  remindAtIso: string
+): Promise<ChatReminder> {
+  const { data, error } = await supabase
+    .from("chat_reminders")
+    .insert({
+      conversation_id: conversationId,
+      created_by: createdBy,
+      title: title.trim(),
+      remind_at: remindAtIso,
+    })
+    .select("*")
+    .single();
+  if (error || !data) {
+    throw new Error("Hãy chạy orbit_v4.sql trên Supabase để tạo nhắc hẹn.");
+  }
+  return data as ChatReminder;
+}
+
+export async function deleteReminder(reminderId: string): Promise<void> {
+  await supabase.from("chat_reminders").delete().eq("id", reminderId);
+}
+
+// Scheduled Messages (Zulip / Telegram style)
+export async function listScheduledMessages(
+  conversationId: string,
+  senderId: string
+): Promise<ScheduledMessage[]> {
+  const { data, error } = await supabase
+    .from("scheduled_messages")
+    .select("*")
+    .eq("conversation_id", conversationId)
+    .eq("sender_id", senderId)
+    .eq("sent", false)
+    .order("send_at", { ascending: true });
+  if (error) return [];
+  return (data ?? []) as ScheduledMessage[];
+}
+
+export async function createScheduledMessage(params: {
+  conversationId: string;
+  senderId: string;
+  senderName: string;
+  content: string;
+  sendAtIso: string;
+}): Promise<ScheduledMessage> {
+  const { data, error } = await supabase
+    .from("scheduled_messages")
+    .insert({
+      conversation_id: params.conversationId,
+      sender_id: params.senderId,
+      sender_name: params.senderName,
+      content: params.content.trim(),
+      send_at: params.sendAtIso,
+      sent: false,
+    })
+    .select("*")
+    .single();
+  if (error || !data) {
+    throw new Error("Hãy chạy orbit_v4.sql trên Supabase để hẹn giờ gửi tin.");
+  }
+  return data as ScheduledMessage;
+}
+
+export async function cancelScheduledMessage(id: string): Promise<void> {
+  await supabase.from("scheduled_messages").delete().eq("id", id);
+}
+
+export async function flushDueScheduledMessages(
+  userId: string
+): Promise<Message[]> {
+  const { data, error } = await supabase
+    .from("scheduled_messages")
+    .select("*")
+    .eq("sender_id", userId)
+    .eq("sent", false)
+    .lte("send_at", new Date().toISOString())
+    .limit(10);
+
+  if (error || !data || data.length === 0) return [];
+  const sentMessages: Message[] = [];
+  for (const row of data as ScheduledMessage[]) {
+    try {
+      const sent = await sendMessage({
+        conversationId: row.conversation_id,
+        senderId: row.sender_id,
+        senderName: row.sender_name,
+        content: row.content,
+      });
+      await supabase
+        .from("scheduled_messages")
+        .update({ sent: true })
+        .eq("id", row.id);
+      sentMessages.push(sent);
+    } catch {
+      // retry next tick
+    }
+  }
+  return sentMessages;
 }
 
 export async function updateMemberNickname(

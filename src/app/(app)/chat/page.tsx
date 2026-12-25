@@ -20,23 +20,41 @@ import { MessageBubble, type SeenUser } from "@/components/MessageBubble";
 import { OrbitAiModal } from "@/components/OrbitAiModal";
 import { OrbitNotesBar } from "@/components/OrbitNotesBar";
 import { PollCard, PollModal } from "@/components/PollModal";
+import {
+  ReminderBanner,
+  ReminderModal,
+  ScheduleMessageModal,
+} from "@/components/ReminderScheduleModal";
+import { StickerPicker } from "@/components/StickerPicker";
 import { useOrbit } from "@/components/ThemeProvider";
 import { callOrbitAi } from "@/lib/aiClient";
 import {
   createGroupChat,
+  deleteReminder,
   editMessage,
   fetchMessages,
+  flushDueScheduledMessages,
   getChatBackgroundStyle,
   getConversationAvatar,
   getConversationTitle,
   getMemberDisplayName,
+  getOrCreateMyCloud,
+  isConversationArchived,
+  isConversationHidden,
+  isConversationPinned,
+  isConversationUnread,
+  isMyCloudConversation,
   listMyConversations,
   listPolls,
+  listReminders,
+  listScheduledMessages,
   markConversationRead,
   normalizeMessageRow,
   pinMessage,
   sendMessage,
+  setLocalReadNow,
   startDirectChat,
+  toggleConversationPin,
   toggleReaction,
   unsendMessage,
 } from "@/lib/chat";
@@ -53,9 +71,11 @@ import { playClickSound, playReceiveSound, playSendSound } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import type {
   ChatPoll,
+  ChatReminder,
   ConversationWithDetails,
   DiscoverableUser,
   Message,
+  ScheduledMessage,
 } from "@/types/orbit";
 
 function formatShortTime(iso: string): string {
@@ -106,9 +126,15 @@ function ChatWorkspace() {
   const [loadingList, setLoadingList] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(initialConvParam);
   const [search, setSearch] = useState("");
+  const [listFilter, setListFilter] = useState<
+    "all" | "unread" | "groups" | "archived"
+  >("all");
+  const [openingCloud, setOpeningCloud] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [polls, setPolls] = useState<ChatPoll[]>([]);
+  const [reminders, setReminders] = useState<ChatReminder[]>([]);
+  const [scheduledList, setScheduledList] = useState<ScheduledMessage[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [hasMore, setHasMore] = useState(false);
 
@@ -121,14 +147,17 @@ function ChatWorkspace() {
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Composer extra tray (+ menu for File, Location, Poll, AI Quick Replies)
+  // Composer extra trays (+ menu, Sticker picker, AI Quick Replies)
   const [plusOpen, setPlusOpen] = useState(false);
+  const [stickerOpen, setStickerOpen] = useState(false);
   const [smartReplies, setSmartReplies] = useState<string[]>([]);
   const [loadingReplies, setLoadingReplies] = useState(false);
 
   // Modals & Drawers
   const [showInfo, setShowInfo] = useState(false);
   const [pollModalOpen, setPollModalOpen] = useState(false);
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
+  const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [forwardingTo, setForwardingTo] = useState<string | null>(null);
   const [aiModal, setAiModal] = useState<{
@@ -337,8 +366,16 @@ function ChatWorkspace() {
     let mounted = true;
 
     const loadPollsSafe = async () => {
-      const pList = await listPolls(activeId).catch(() => []);
-      if (mounted) setPolls(pList);
+      const [pList, rList, sList] = await Promise.all([
+        listPolls(activeId).catch(() => []),
+        listReminders(activeId).catch(() => []),
+        listScheduledMessages(activeId, userId).catch(() => []),
+      ]);
+      if (mounted) {
+        setPolls(pList);
+        setReminders(rList);
+        setScheduledList(sList);
+      }
     };
 
     const syncLatest = async (isInitial = false) => {
@@ -493,6 +530,12 @@ function ChatWorkspace() {
     const pollId = setInterval(() => {
       if (document.visibilityState === "visible") {
         void syncLatest(false);
+        void flushDueScheduledMessages(userId).then((flushed) => {
+          if (flushed.length > 0 && mounted) {
+            void syncLatest(false);
+            void loadPollsSafe();
+          }
+        });
       }
     }, 3500);
 
@@ -567,6 +610,7 @@ function ChatWorkspace() {
   };
 
   const broadcastAndAppend = (sent: Message) => {
+    setLocalReadNow(sent.conversation_id);
     if (channelRef.current) {
       void channelRef.current.send({
         type: "broadcast",
@@ -614,12 +658,13 @@ function ChatWorkspace() {
 
   const sendTextDirect = async (textToSend: string) => {
     if (!activeId || !userId || !textToSend.trim() || sending) return;
-    setSending(true);
     setErrorBanner(null);
     setSmartReplies([]);
+    setStickerOpen(false);
     const clean = textToSend.trim();
 
     if (editingMsg) {
+      setSending(true);
       const targetId = editingMsg.id;
       setEditingMsg(null);
       setDraft("");
@@ -648,9 +693,31 @@ function ChatWorkspace() {
       return;
     }
 
-    setDraft("");
+    // Signal-inspired Optimistic UI (renders in 0ms, supports 1-tap retry on failure)
+    const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const replyId = replyTo?.id ?? null;
+    const optimisticMsg: Message = {
+      id: tempId,
+      conversation_id: activeId,
+      sender_id: userId,
+      sender_name: myDisplayName,
+      content: clean,
+      image_url: "",
+      audio_url: "",
+      vanish_at: null,
+      reply_to_id: replyId,
+      optimisticStatus: "sending",
+      created_at: new Date().toISOString(),
+      reactions: [],
+    };
+
+    setDraft("");
     setReplyTo(null);
+    setMessages((prev) => [...prev, optimisticMsg]);
+    setTimeout(
+      () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
+      20
+    );
 
     try {
       const sent = await sendMessage({
@@ -661,12 +728,67 @@ function ChatWorkspace() {
         replyToId: replyId,
       });
       playSendSound();
-      broadcastAndAppend(sent);
+      setLocalReadNow(sent.conversation_id);
+      if (channelRef.current) {
+        void channelRef.current.send({
+          type: "broadcast",
+          event: "new_message",
+          payload: sent,
+        });
+      }
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.id !== tempId);
+        return withoutTemp.some((m) => m.id === sent.id)
+          ? withoutTemp
+          : [...withoutTemp, sent];
+      });
+      setConversations((prev) =>
+        prev
+          .map((c) =>
+            c.id === sent.conversation_id
+              ? {
+                  ...c,
+                  last_message_text: previewTextForMessage(sent),
+                  last_message_at: sent.created_at,
+                  streak_days: Math.max(c.streak_days ?? 0, 1),
+                }
+              : c
+          )
+          .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
+      );
     } catch (err) {
-      setDraft(clean);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === tempId ? { ...m, optimisticStatus: "failed" } : m
+        )
+      );
       setErrorBanner(err instanceof Error ? err.message : "Gửi tin thất bại.");
+    }
+  };
+
+  const handleRetryFailed = useCallback(
+    async (failedMsg: Message) => {
+      setMessages((prev) => prev.filter((m) => m.id !== failedMsg.id));
+      await sendTextDirect(failedMsg.content);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeId, userId, myDisplayName]
+  );
+
+  const handleOpenMyCloud = async () => {
+    if (!userId || openingCloud) return;
+    setOpeningCloud(true);
+    try {
+      const cloudId = await getOrCreateMyCloud(userId, userEmail);
+      await loadConversations();
+      setListFilter("all");
+      setActiveId(cloudId);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Không thể mở Cloud của tôi."
+      );
     } finally {
-      setSending(false);
+      setOpeningCloud(false);
     }
   };
 
@@ -1079,14 +1201,81 @@ function ChatWorkspace() {
     }
   };
 
+  const [pinVersion, setPinVersion] = useState(0);
+
+  const handleTogglePinChat = async (
+    e: React.MouseEvent,
+    conv: ConversationWithDetails
+  ) => {
+    e.stopPropagation();
+    if (!userId) return;
+    const nextPinned = !isConversationPinned(conv, userId);
+    await toggleConversationPin(conv.id, userId, nextPinned);
+    setPinVersion((v) => v + 1);
+    showToast(nextPinned ? "Đã ghim đoạn chat lên đầu" : "Đã bỏ ghim đoạn chat");
+    void loadConversations();
+  };
+
   const filteredConversations = useMemo(() => {
+    void pinVersion;
     if (!userId) return [];
     const q = search.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((c) =>
-      getConversationTitle(c, userId).toLowerCase().includes(q)
-    );
-  }, [conversations, search, userId]);
+
+    const list = conversations.filter((c) => {
+      const archivedOrHidden =
+        isConversationArchived(c, userId) || isConversationHidden(c, userId);
+
+      if (listFilter === "archived") {
+        if (!archivedOrHidden) return false;
+      } else {
+        if (archivedOrHidden) return false;
+        if (listFilter === "unread" && !isConversationUnread(c, userId)) {
+          return false;
+        }
+        if (listFilter === "groups" && !c.is_group) {
+          return false;
+        }
+      }
+
+      if (q) {
+        return getConversationTitle(c, userId).toLowerCase().includes(q);
+      }
+      return true;
+    });
+
+    return list.sort((a, b) => {
+      const aPin = isConversationPinned(a, userId) ? 1 : 0;
+      const bPin = isConversationPinned(b, userId) ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      return (b.last_message_at || b.created_at).localeCompare(
+        a.last_message_at || a.created_at
+      );
+    });
+  }, [conversations, search, userId, pinVersion, listFilter]);
+
+  // @mention suggestions for group chats
+  const mentionSuggestions = useMemo(() => {
+    if (!activeConv?.is_group) return [];
+    const match = draft.match(/(?:^|\s)@([^\s@]*)$/);
+    if (!match) return [];
+    const q = match[1].toLowerCase();
+    const candidates = [
+      { id: "all", label: "tất_cả", sub: "Nhắc toàn bộ nhóm" },
+      ...activeConv.members
+        .filter((m) => m.user_id !== userId)
+        .map((m) => ({
+          id: m.user_id,
+          label: getMemberDisplayName(m),
+          sub: m.user_email || "",
+        })),
+    ];
+    return candidates.filter((c) => c.label.toLowerCase().includes(q)).slice(0, 5);
+  }, [activeConv, draft, userId]);
+
+  const insertMention = (label: string) => {
+    setDraft((prev) => prev.replace(/(^|\s)@([^\s@]*)$/, `$1@${label} `));
+    inputRef.current?.focus();
+  };
 
   if (!userId) return null;
 
@@ -1102,17 +1291,29 @@ function ChatWorkspace() {
           <h1 className="text-xl font-bold tracking-tight text-ink">
             Đoạn chat
           </h1>
-          <button
-            type="button"
-            onClick={() => void openNewChatModal()}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-cobalt-tint text-cobalt transition hover:bg-cobalt hover:text-white"
-            title="Cuộc trò chuyện mới"
-            aria-label="Cuộc trò chuyện mới"
-          >
-            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleOpenMyCloud()}
+              disabled={openingCloud}
+              className="flex h-9 items-center gap-1 rounded-full border border-line bg-page px-2.5 text-xs font-semibold text-cobalt transition hover:bg-cobalt-tint disabled:opacity-50"
+              title="Cloud của tôi (lưu ảnh, tệp & ghi chú cá nhân)"
+            >
+              <span>☁️</span>
+              <span className="hidden sm:inline">Cloud</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void openNewChatModal()}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-cobalt-tint text-cobalt transition hover:bg-cobalt hover:text-white"
+              title="Cuộc trò chuyện mới"
+              aria-label="Cuộc trò chuyện mới"
+            >
+              <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div className="px-4 pb-2">
@@ -1123,6 +1324,31 @@ function ChatWorkspace() {
             placeholder="Tìm kiếm trên Orbit..."
             className="w-full rounded-full border border-line bg-page px-4 py-2 text-sm text-ink placeholder:text-muted outline-none transition focus:border-cobalt"
           />
+        </div>
+
+        {/* Zalo / Messenger Filter Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto px-4 pb-2">
+          {(
+            [
+              { id: "all", label: "Tất cả" },
+              { id: "unread", label: "Chưa đọc" },
+              { id: "groups", label: "Nhóm" },
+              { id: "archived", label: "Lưu trữ" },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setListFilter(f.id)}
+              className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                listFilter === f.id
+                  ? "bg-cobalt text-white"
+                  : "border border-line bg-page text-muted hover:text-ink"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
 
         {/* Feature #5: 24h Orbit Notes Bar */}
@@ -1163,19 +1389,29 @@ function ChatWorkspace() {
                 const muted = Boolean(
                   conv.members.find((m) => m.user_id === userId)?.is_muted
                 );
+                const pinned = isConversationPinned(conv, userId);
+                const unread = !selected && isConversationUnread(conv, userId);
 
                 return (
-                  <button
+                  <div
                     key={conv.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
+                      setLocalReadNow(conv.id);
                       setActiveId(conv.id);
                       setShowInfo(false);
                       setReplyTo(null);
                       setEditingMsg(null);
                       setPlusOpen(false);
                     }}
-                    className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        setLocalReadNow(conv.id);
+                        setActiveId(conv.id);
+                      }
+                    }}
+                    className={`group flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
                       selected ? "bg-cobalt-tint" : "hover:bg-page"
                     }`}
                   >
@@ -1188,27 +1424,66 @@ function ChatWorkspace() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span
-                          className={`truncate text-sm font-semibold ${
-                            selected ? "text-cobalt" : "text-ink"
+                          className={`truncate text-sm ${
+                            selected
+                              ? "font-bold text-cobalt"
+                              : unread
+                                ? "font-bold text-ink"
+                                : "font-semibold text-ink"
                           }`}
                         >
+                          {isMyCloudConversation(conv, userId)
+                            ? "☁️ "
+                            : pinned
+                              ? "📌 "
+                              : ""}
                           {title}
                         </span>
-                        <span className="shrink-0 text-[11px] text-muted">
+                        <span
+                          className={`shrink-0 text-[11px] ${
+                            unread ? "font-semibold text-cobalt" : "text-muted"
+                          }`}
+                        >
                           {muted ? "🔕 " : ""}
                           {formatListTime(conv.last_message_at || conv.created_at)}
                         </span>
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2">
-                        <p className="truncate text-xs text-muted">{preview}</p>
-                        {(conv.streak_days ?? 0) > 0 && (
-                          <span className="shrink-0 rounded-full bg-cobalt-tint px-1.5 py-0.5 text-[10px] font-semibold text-cobalt">
-                            🔥 {conv.streak_days}
-                          </span>
-                        )}
+                        <p
+                          className={`truncate text-xs ${
+                            unread ? "font-semibold text-ink" : "text-muted"
+                          }`}
+                        >
+                          {preview}
+                        </p>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {(conv.streak_days ?? 0) > 0 && (
+                            <span className="rounded-full bg-cobalt-tint px-1.5 py-0.5 text-[10px] font-semibold text-cobalt">
+                              🔥 {conv.streak_days}
+                            </span>
+                          )}
+                          {unread && (
+                            <span
+                              aria-label="Chưa đọc"
+                              className="h-2.5 w-2.5 rounded-full bg-cobalt"
+                            />
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => void handleTogglePinChat(e, conv)}
+                            title={pinned ? "Bỏ ghim" : "Ghim lên đầu"}
+                            className={`rounded-full p-1 text-[11px] transition ${
+                              pinned
+                                ? "text-cobalt"
+                                : "text-muted opacity-0 group-hover:opacity-100"
+                            }`}
+                          >
+                            📌
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1383,6 +1658,15 @@ function ChatWorkspace() {
                 </div>
               )}
 
+              {/* Feature #7 (v3): Zalo-style Reminder Banner */}
+              <ReminderBanner
+                reminders={reminders}
+                onDelete={(id) => {
+                  void deleteReminder(id);
+                  setReminders((prev) => prev.filter((r) => r.id !== id));
+                }}
+              />
+
               {errorBanner && (
                 <div
                   className="flex items-center justify-between border-b px-4 py-2 text-xs font-medium"
@@ -1500,6 +1784,15 @@ function ChatWorkspace() {
                         onPin={handlePin}
                         onEdit={handleEditStart}
                         onUnsend={handleUnsend}
+                        onRetry={handleRetryFailed}
+                        onCallBack={(mode) =>
+                          setCallState({
+                            open: true,
+                            mode,
+                            direction: "outgoing",
+                            incomingOffer: null,
+                          })
+                        }
                       />
                     );
                   })
@@ -1569,9 +1862,36 @@ function ChatWorkspace() {
                 </div>
               )}
 
-              {/* Plus Attachment Sheet (Files, Location, Group Poll, AI Quick Replies) */}
+              {/* @mention Autocomplete Bar for Group Chats */}
+              {mentionSuggestions.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto border-t border-line bg-page px-3 py-2">
+                  {mentionSuggestions.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => insertMention(m.label)}
+                      className="shrink-0 rounded-full border border-cobalt/30 bg-cobalt-tint px-3 py-1 text-xs font-semibold text-cobalt transition hover:bg-cobalt hover:text-white"
+                    >
+                      @{m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Orbit Sticker Picker */}
+              {stickerOpen && (
+                <div className="border-t border-line bg-page px-3 py-2.5">
+                  <StickerPicker
+                    open={stickerOpen}
+                    onSelect={(token) => void sendTextDirect(token)}
+                    onClose={() => setStickerOpen(false)}
+                  />
+                </div>
+              )}
+
+              {/* Plus Attachment Sheet (Files, Location, Poll, Reminder, Schedule, AI Replies) */}
               {plusOpen && (
-                <div className="grid grid-cols-4 gap-2 border-t border-line bg-page px-3 py-3 text-center text-[11px] font-medium text-ink">
+                <div className="grid grid-cols-3 gap-2 border-t border-line bg-page px-3 py-3 text-center text-[11px] font-medium text-ink sm:grid-cols-6">
                   <label className="flex cursor-pointer flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50">
                     <span className="text-lg">📎</span>
                     <span>Tệp</span>
@@ -1602,6 +1922,30 @@ function ChatWorkspace() {
                   >
                     <span className="text-lg">📊</span>
                     <span>Bình chọn</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setReminderModalOpen(true);
+                    }}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-lg">⏰</span>
+                    <span>Nhắc hẹn</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setScheduleModalOpen(true);
+                    }}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-lg">🗓️</span>
+                    <span>
+                      Hẹn gửi{scheduledList.length > 0 ? ` (${scheduledList.length})` : ""}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1678,6 +2022,23 @@ function ChatWorkspace() {
                         className="hidden"
                       />
                     </label>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlusOpen(false);
+                        setStickerOpen((prev) => !prev);
+                      }}
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-base transition ${
+                        stickerOpen
+                          ? "bg-cobalt text-white"
+                          : "text-cobalt hover:bg-cobalt-tint"
+                      }`}
+                      title="Sticker Orbit"
+                      aria-label="Mở bộ Sticker Orbit"
+                    >
+                      ☺
+                    </button>
 
                     <button
                       type="button"
@@ -1795,6 +2156,38 @@ function ChatWorkspace() {
         />
       )}
 
+      {/* Zalo-style Reminder Modal */}
+      {activeConv && (
+        <ReminderModal
+          open={reminderModalOpen}
+          conversationId={activeConv.id}
+          userId={userId}
+          onClose={() => setReminderModalOpen(false)}
+          onCreated={(r) => {
+            setReminders((prev) => [...prev, r]);
+            showToast("Đã tạo nhắc hẹn");
+          }}
+        />
+      )}
+
+      {/* Zulip/Telegram-style Schedule Message Modal */}
+      {activeConv && (
+        <ScheduleMessageModal
+          open={scheduleModalOpen}
+          conversationId={activeConv.id}
+          userId={userId}
+          senderName={myDisplayName}
+          scheduledList={scheduledList}
+          onClose={() => setScheduleModalOpen(false)}
+          onChanged={async () => {
+            const list = await listScheduledMessages(activeConv.id, userId).catch(
+              () => []
+            );
+            setScheduledList(list);
+          }}
+        />
+      )}
+
       {/* WebRTC Voice & Video Call Modal */}
       {activeConv && callState.open && (
         <CallModal
@@ -1802,6 +2195,11 @@ function ChatWorkspace() {
           mode={callState.mode}
           direction={callState.direction}
           conversationId={activeConv.id}
+          peerUserId={
+            callState.incomingOffer?.callerId ||
+            activeConv.members.find((m) => m.user_id !== userId)?.user_id ||
+            null
+          }
           peerName={
             callState.incomingOffer?.callerName ||
             getConversationTitle(activeConv, userId)
@@ -1814,6 +2212,13 @@ function ChatWorkspace() {
           myName={myDisplayName}
           myAvatar={profile?.avatar_url}
           incomingOffer={callState.incomingOffer}
+          onMissedCall={() => {
+            void sendTextDirect(
+              callState.mode === "video"
+                ? "📹 Cuộc gọi video nhỡ"
+                : "📞 Cuộc gọi thoại nhỡ"
+            );
+          }}
           onClose={() =>
             setCallState((prev) => ({
               ...prev,

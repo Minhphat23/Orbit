@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
+import { isSoundMuted } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 
 export type CallMode = "audio" | "video";
@@ -21,12 +22,14 @@ interface CallModalProps {
   mode: CallMode;
   direction: "outgoing" | "incoming";
   conversationId: string;
+  peerUserId?: string | null;
   peerName: string;
   peerAvatar?: string | null;
   myUserId: string;
   myName: string;
   myAvatar?: string | null;
   incomingOffer?: IncomingCallPayload | null;
+  onMissedCall?: () => void;
   onClose: () => void;
 }
 
@@ -38,10 +41,54 @@ const RTC_CONFIG: RTCConfiguration = {
   ],
 };
 
+const RING_TIMEOUT_SECONDS = 30;
+
 function formatCallDuration(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function friendlyMediaError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("permission") ||
+    lower.includes("notallowed") ||
+    lower.includes("denied")
+  ) {
+    return "Chưa được cấp quyền Micro/Camera. Vào Cài đặt điện thoại → Ứng dụng → Orbit → Quyền → Bật Micro & Camera (và cài bản Orbit.apk mới nhất).";
+  }
+  if (lower.includes("notfound") || lower.includes("device")) {
+    return "Không tìm thấy Micro hoặc Camera trên thiết bị này.";
+  }
+  return raw || "Không thể kết nối cuộc gọi.";
+}
+
+function playRingTonePulse(): void {
+  if (typeof window === "undefined" || isSoundMuted()) return;
+  try {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctor) return;
+    const ctx = new Ctor();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(520, ctx.currentTime);
+    osc.frequency.setValueAtTime(660, ctx.currentTime + 0.14);
+    gain.gain.setValueAtTime(0.05, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.36);
+    setTimeout(() => void ctx.close().catch(() => {}), 500);
+  } catch {
+    // ignore autoplay restriction
+  }
 }
 
 export function CallModal({
@@ -49,22 +96,25 @@ export function CallModal({
   mode,
   direction,
   conversationId,
+  peerUserId,
   peerName,
   peerAvatar,
   myUserId,
   myName,
   myAvatar,
   incomingOffer,
+  onMissedCall,
   onClose,
 }: CallModalProps) {
   const [status, setStatus] = useState<
-    "ringing" | "connecting" | "connected" | "ended" | "error"
+    "ringing" | "connecting" | "connected" | "missed" | "ended" | "error"
   >(direction === "incoming" ? "ringing" : "connecting");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(mode === "audio");
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [elapsed, setElapsed] = useState(0);
+  const [ringRemaining, setRingRemaining] = useState(RING_TIMEOUT_SECONDS);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -76,7 +126,16 @@ export function CallModal({
   const callChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
     null
   );
+  const peerRingChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
+    null
+  );
+  const offerRef = useRef<RTCSessionDescriptionInit | null>(null);
   const callIdRef = useRef<string>(incomingOffer?.callId || "");
+  const statusRef = useRef(status);
+
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
 
   const cleanup = useCallback(() => {
     if (pcRef.current) {
@@ -94,28 +153,48 @@ export function CallModal({
       void supabase.removeChannel(callChannelRef.current);
       callChannelRef.current = null;
     }
+    if (peerRingChannelRef.current) {
+      void supabase.removeChannel(peerRingChannelRef.current);
+      peerRingChannelRef.current = null;
+    }
     pendingIceRef.current = [];
+    offerRef.current = null;
   }, []);
 
   const sendSignal = useCallback(
     (event: string, payload: Record<string, unknown>) => {
-      if (!callChannelRef.current) return;
-      void callChannelRef.current.send({
-        type: "broadcast",
-        event,
-        payload: {
-          ...payload,
-          callId: callIdRef.current,
-          senderId: myUserId,
-          conversationId,
-        },
-      });
+      const fullPayload = {
+        ...payload,
+        callId: callIdRef.current,
+        senderId: myUserId,
+        conversationId,
+      };
+      if (callChannelRef.current) {
+        void callChannelRef.current.send({
+          type: "broadcast",
+          event,
+          payload: fullPayload,
+        });
+      }
+      if (
+        peerRingChannelRef.current &&
+        (event === "call_offer" || event === "call_end")
+      ) {
+        void peerRingChannelRef.current.send({
+          type: "broadcast",
+          event,
+          payload: fullPayload,
+        });
+      }
     },
     [myUserId, conversationId]
   );
 
   const createPeerConnection = useCallback(
     async (useVideo: boolean, facing: "user" | "environment") => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Trình duyệt/app không hỗ trợ gọi âm thanh/video.");
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: useVideo ? { facingMode: facing } : false,
@@ -167,20 +246,93 @@ export function CallModal({
     [sendSignal]
   );
 
-  // Duration timer once connected
+  // Connected duration counter
   useEffect(() => {
     if (status !== "connected") return;
     const id = setInterval(() => setElapsed((prev) => prev + 1), 1000);
     return () => clearInterval(id);
   }, [status]);
 
-  // Setup signaling channel & outgoing offer
+  // Ringing 30s auto-timeout + gentle ringtone + repeat offer ping every 2.5s
+  useEffect(() => {
+    if (!open || status !== "ringing") return;
+    playRingTonePulse();
+    const toneId = setInterval(() => {
+      if (statusRef.current === "ringing") {
+        playRingTonePulse();
+        // Re-broadcast offer so late-opening receiver picks it up instantly
+        if (direction === "outgoing" && offerRef.current) {
+          sendSignal("call_offer", {
+            callerId: myUserId,
+            callerName: myName,
+            callerAvatar: myAvatar || "",
+            mode,
+            offer: offerRef.current,
+          });
+        }
+      }
+    }, 2500);
+
+    const countdownId = setInterval(() => {
+      setRingRemaining((prev) => {
+        if (prev <= 1) {
+          clearInterval(countdownId);
+          clearInterval(toneId);
+          if (statusRef.current === "ringing") {
+            sendSignal("call_end", { reason: "timeout" });
+            cleanup();
+            setStatus("missed");
+            if (direction === "outgoing") {
+              onMissedCall?.();
+            }
+            setTimeout(() => onClose(), 1400);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      clearInterval(toneId);
+      clearInterval(countdownId);
+    };
+  }, [
+    open,
+    status,
+    direction,
+    myUserId,
+    myName,
+    myAvatar,
+    mode,
+    sendSignal,
+    cleanup,
+    onMissedCall,
+    onClose,
+  ]);
+
+  // Setup signaling channels (conversation channel + peer global ring channel)
   useEffect(() => {
     if (!open) return;
     if (!callIdRef.current) {
-      callIdRef.current = `call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      callIdRef.current = `call_${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
     }
     let active = true;
+
+    const ringTargetId =
+      direction === "outgoing"
+        ? peerUserId
+        : incomingOffer?.callerId || peerUserId;
+
+    if (ringTargetId) {
+      const ringCh = supabase.channel(`orbit_user_ring_${ringTargetId}`, {
+        config: { broadcast: { self: false } },
+      });
+      ringCh.subscribe();
+      peerRingChannelRef.current = ringCh;
+    }
 
     const ch = supabase
       .channel(`orbit_call_${conversationId}`, {
@@ -234,6 +386,7 @@ export function CallModal({
             const pc = await createPeerConnection(mode === "video", "user");
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
+            offerRef.current = offer;
             sendSignal("call_offer", {
               callerId: myUserId,
               callerName: myName,
@@ -243,11 +396,7 @@ export function CallModal({
             });
             setStatus("ringing");
           } catch (err) {
-            setErrorMsg(
-              err instanceof Error
-                ? err.message
-                : "Không thể truy cập micro / camera."
-            );
+            setErrorMsg(friendlyMediaError(err));
             setStatus("error");
           }
         }
@@ -262,6 +411,8 @@ export function CallModal({
   }, [
     open,
     conversationId,
+    peerUserId,
+    incomingOffer?.callerId,
     direction,
     mode,
     myUserId,
@@ -291,11 +442,7 @@ export function CallModal({
       sendSignal("call_answer", { answer });
       setStatus("connected");
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : "Không thể nhận cuộc gọi (cần cấp quyền micro/camera)."
-      );
+      setErrorMsg(friendlyMediaError(err));
       setStatus("error");
     }
   };
@@ -352,7 +499,7 @@ export function CallModal({
       }
       setFacingMode(nextFacing);
     } catch {
-      // device may only have 1 camera
+      // single camera device
     }
   };
 
@@ -360,10 +507,8 @@ export function CallModal({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0B1320] text-[#F1F5F9]">
-      {/* Hidden audio element for audio-only calls */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      {/* Remote Video Surface */}
       {mode === "video" && (
         <video
           ref={remoteVideoRef}
@@ -373,7 +518,6 @@ export function CallModal({
         />
       )}
 
-      {/* Local PiP Video */}
       {mode === "video" && !cameraOff && (
         <video
           ref={localVideoRef}
@@ -384,7 +528,6 @@ export function CallModal({
         />
       )}
 
-      {/* Top Info */}
       <div className="relative z-10 flex flex-1 flex-col items-center justify-center px-6 text-center">
         {(mode === "audio" || status !== "connected") && (
           <>
@@ -392,20 +535,22 @@ export function CallModal({
               <Avatar src={peerAvatar} name={peerName} size="xl" />
             </div>
             <h2 className="mt-4 text-xl font-bold">{peerName}</h2>
-            <p className="mt-1 text-sm text-[#94A3B8]">
+            <p className="mt-2 max-w-xs text-sm leading-relaxed text-[#94A3B8]">
               {status === "ringing"
                 ? direction === "incoming"
                   ? mode === "video"
                     ? "Cuộc gọi video đến..."
                     : "Cuộc gọi thoại đến..."
-                  : "Đang đổ chuông..."
+                  : `Đang đổ chuông... (${ringRemaining}s)`
                 : status === "connecting"
                   ? "Đang kết nối..."
                   : status === "connected"
                     ? formatCallDuration(elapsed)
-                    : status === "ended"
-                      ? "Cuộc gọi đã kết thúc"
-                      : errorMsg || "Không thể kết nối cuộc gọi"}
+                    : status === "missed"
+                      ? "Không có phản hồi (Cuộc gọi nhỡ)"
+                      : status === "ended"
+                        ? "Cuộc gọi đã kết thúc"
+                        : errorMsg || "Không thể kết nối cuộc gọi"}
             </p>
           </>
         )}
@@ -416,7 +561,6 @@ export function CallModal({
         )}
       </div>
 
-      {/* Bottom Controls */}
       <div className="relative z-20 flex items-center justify-center gap-4 px-6 pb-[calc(2rem+env(safe-area-inset-bottom))]">
         {direction === "incoming" && status === "ringing" ? (
           <>
@@ -443,7 +587,9 @@ export function CallModal({
               type="button"
               onClick={toggleMic}
               className={`flex h-12 w-12 items-center justify-center rounded-full border border-[#233552] text-sm font-semibold transition ${
-                muted ? "bg-[#F1F5F9] text-[#0B1320]" : "bg-[#121D30]/90 text-white"
+                muted
+                  ? "bg-[#F1F5F9] text-[#0B1320]"
+                  : "bg-[#121D30]/90 text-white"
               }`}
               title={muted ? "Bật micro" : "Tắt micro"}
             >
