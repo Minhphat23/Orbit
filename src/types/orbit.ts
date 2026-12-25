@@ -14,6 +14,7 @@ export interface Conversation {
   avatar_url: string;
   wallpaper: string;
   invite_code?: string | null;
+  pinned_message_id?: string | null;
   created_by: string;
   last_message_text: string;
   last_message_at: string;
@@ -28,6 +29,9 @@ export interface ConversationMember {
   user_email: string;
   role: "admin" | "member";
   joined_at: string;
+  last_read_at?: string | null;
+  nickname?: string;
+  is_muted?: boolean;
   username?: string;
   avatar_url?: string;
 }
@@ -40,6 +44,12 @@ export interface MessageReaction {
   created_at: string;
 }
 
+export interface MessageLocation {
+  lat: number;
+  lng: number;
+  label?: string;
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -48,8 +58,15 @@ export interface Message {
   content: string;
   image_url: string;
   audio_url: string;
+  file_url?: string;
+  file_name?: string;
+  file_size?: number;
+  attachments?: string[];
+  location?: MessageLocation | null;
   vanish_at: string | null;
   reply_to_id?: string | null;
+  edited_at?: string | null;
+  is_unsent?: boolean;
   created_at: string;
   reactions?: MessageReaction[];
 }
@@ -71,4 +88,30 @@ export interface DiscoverableUser {
   username: string;
   avatar_url: string;
   email: string;
+}
+
+export interface ChatPollVote {
+  poll_id: string;
+  user_id: string;
+  option_index: number;
+  created_at: string;
+}
+
+export interface ChatPoll {
+  id: string;
+  conversation_id: string;
+  created_by: string;
+  question: string;
+  options: string[];
+  created_at: string;
+  votes: ChatPollVote[];
+}
+
+export interface UserNote {
+  user_id: string;
+  content: string;
+  created_at: string;
+  expires_at: string;
+  username?: string;
+  avatar_url?: string;
 }

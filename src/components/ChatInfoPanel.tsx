@@ -6,19 +6,25 @@ import {
   ORBIT_CHAT_THEMES,
   getConversationAvatar,
   getConversationTitle,
+  getMemberDisplayName,
   leaveConversation,
+  listConversationMediaAndFiles,
+  searchMessagesInConversation,
+  toggleConversationMute,
   updateConversation,
+  updateMemberNickname,
 } from "@/lib/chat";
 import {
   discoverUsers,
   inviteUserToConversation,
   listMyFriendships,
 } from "@/lib/friends";
-import { uploadOrbitImage } from "@/lib/media";
+import { formatFileSize, uploadOrbitImage } from "@/lib/media";
 import type {
   Conversation,
   ConversationWithDetails,
   DiscoverableUser,
+  Message,
 } from "@/types/orbit";
 
 interface ChatInfoPanelProps {
@@ -27,6 +33,21 @@ interface ChatInfoPanelProps {
   onClose: () => void;
   onUpdated: (updated?: Conversation) => void;
   onLeft: () => void;
+  onImageClick?: (url: string) => void;
+  onJumpToMessage?: (messageId: string) => void;
+}
+
+function formatSnippetTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString("vi-VN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      day: "2-digit",
+      month: "2-digit",
+    });
+  } catch {
+    return "";
+  }
 }
 
 export function ChatInfoPanel({
@@ -35,6 +56,8 @@ export function ChatInfoPanel({
   onClose,
   onUpdated,
   onLeft,
+  onImageClick,
+  onJumpToMessage,
 }: ChatInfoPanelProps) {
   const [groupName, setGroupName] = useState(conversation.name || "");
   const [saving, setSaving] = useState(false);
@@ -45,6 +68,44 @@ export function ChatInfoPanel({
     []
   );
   const [invitingId, setInvitingId] = useState<string | null>(null);
+
+  // Feature 1: Per-Conversation Mute
+  const [muting, setMuting] = useState(false);
+  const isMuted = Boolean(
+    conversation.members.find((m) => m.user_id === userId)?.is_muted
+  );
+
+  // Feature 2: Search Messages Inside Conversation
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searching, setSearching] = useState(false);
+  const [searchState, setSearchState] = useState<{
+    conversationId: string;
+    results: Message[];
+    searched: boolean;
+  }>({
+    conversationId: "",
+    results: [],
+    searched: false,
+  });
+
+  // Feature 3: Shared Media & Files Gallery
+  const [mediaTab, setMediaTab] = useState<"images" | "files">("images");
+  const [mediaState, setMediaState] = useState<{
+    conversationId: string;
+    images: string[];
+    files: Message[];
+  }>({
+    conversationId: "",
+    images: [],
+    files: [],
+  });
+
+  // Feature 4: Member Nicknames
+  const [editingNickUserId, setEditingNickUserId] = useState<string | null>(
+    null
+  );
+  const [nickInput, setNickInput] = useState("");
+  const [savingNick, setSavingNick] = useState(false);
 
   const title = getConversationTitle(conversation, userId);
   const avatarUrl = getConversationAvatar(conversation, userId);
@@ -87,6 +148,35 @@ export function ChatInfoPanel({
       active = false;
     };
   }, [conversation.id, conversation.is_group, conversation.members, userId]);
+
+  useEffect(() => {
+    let active = true;
+    const targetId = conversation.id;
+
+    const loadMedia = async () => {
+      try {
+        const res = await listConversationMediaAndFiles(targetId);
+        if (!active) return;
+        setMediaState({
+          conversationId: targetId,
+          images: res.images,
+          files: res.files,
+        });
+      } catch {
+        if (!active) return;
+        setMediaState({
+          conversationId: targetId,
+          images: [],
+          files: [],
+        });
+      }
+    };
+
+    void loadMedia();
+    return () => {
+      active = false;
+    };
+  }, [conversation.id]);
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,6 +248,93 @@ export function ChatInfoPanel({
     }
   };
 
+  const handleToggleMute = async () => {
+    setMuting(true);
+    setStatus(null);
+    try {
+      const nextMuted = !isMuted;
+      await toggleConversationMute(conversation.id, userId, nextMuted);
+      onUpdated();
+      setStatus(
+        nextMuted
+          ? "Đã tắt thông báo đoạn chat này."
+          : "Đã bật lại thông báo đoạn chat."
+      );
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Không thể cập nhật thông báo."
+      );
+    } finally {
+      setMuting(false);
+    }
+  };
+
+  const handleSearchMessages = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchState({
+        conversationId: conversation.id,
+        results: [],
+        searched: false,
+      });
+      return;
+    }
+    setSearching(true);
+    setStatus(null);
+    try {
+      const results = await searchMessagesInConversation(conversation.id, q);
+      setSearchState({
+        conversationId: conversation.id,
+        results,
+        searched: true,
+      });
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Không thể tìm kiếm tin nhắn."
+      );
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery("");
+    setSearchState({
+      conversationId: conversation.id,
+      results: [],
+      searched: false,
+    });
+  };
+
+  const handleOpenNickEditor = (targetUserId: string, currentNick?: string) => {
+    if (editingNickUserId === targetUserId) {
+      setEditingNickUserId(null);
+      setNickInput("");
+      return;
+    }
+    setEditingNickUserId(targetUserId);
+    setNickInput(currentNick || "");
+  };
+
+  const handleSaveNickname = async (targetUserId: string) => {
+    setSavingNick(true);
+    setStatus(null);
+    try {
+      await updateMemberNickname(conversation.id, targetUserId, nickInput);
+      setEditingNickUserId(null);
+      setNickInput("");
+      onUpdated();
+      setStatus("Đã cập nhật biệt danh.");
+    } catch (err) {
+      setStatus(
+        err instanceof Error ? err.message : "Không thể lưu biệt danh."
+      );
+    } finally {
+      setSavingNick(false);
+    }
+  };
+
   const handleInviteFriend = async (friendId: string) => {
     setInvitingId(friendId);
     setStatus(null);
@@ -182,6 +359,14 @@ export function ChatInfoPanel({
       setStatus(err instanceof Error ? err.message : "Không thể rời nhóm.");
     }
   };
+
+  const isSearchActiveForConv = searchState.conversationId === conversation.id;
+  const searchResults = isSearchActiveForConv ? searchState.results : [];
+  const hasSearched = isSearchActiveForConv && searchState.searched;
+
+  const loadingMedia = mediaState.conversationId !== conversation.id;
+  const sharedImages = loadingMedia ? [] : mediaState.images;
+  const sharedFiles = loadingMedia ? [] : mediaState.files;
 
   return (
     <aside className="flex h-full w-full flex-col border-l border-line bg-surface md:w-[300px] lg:w-[320px]">
@@ -226,6 +411,115 @@ export function ChatInfoPanel({
             {status}
           </p>
         )}
+
+        {/* Per-Conversation Mute Toggle */}
+        <div className="flex items-center justify-between rounded-xl border border-line bg-page px-3 py-2.5">
+          <div className="min-w-0 pr-2">
+            <p className="text-xs font-semibold text-ink">Tắt thông báo</p>
+            <p className="text-[11px] text-muted">
+              {isMuted
+                ? "Đang tắt chuông đoạn chat này"
+                : "Đang nhận thông báo bình thường"}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isMuted}
+            aria-label="Tắt thông báo"
+            disabled={muting}
+            onClick={handleToggleMute}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition disabled:opacity-60 ${
+              isMuted
+                ? "border-cobalt bg-cobalt"
+                : "border-line bg-bubble-in"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 rounded-full bg-surface transition-transform ${
+                isMuted ? "translate-x-5" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Search Messages Inside Conversation */}
+        <div className="space-y-2.5">
+          <span className="block text-xs font-semibold text-muted">
+            Tìm tin nhắn
+          </span>
+          <form onSubmit={handleSearchMessages} className="flex gap-1.5">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm trong đoạn chat..."
+              className="min-w-0 flex-1 rounded-xl border border-line bg-page px-3 py-1.5 text-xs text-ink outline-none focus:border-cobalt"
+            />
+            <button
+              type="submit"
+              disabled={searching}
+              className="shrink-0 rounded-xl bg-cobalt px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cobalt-hover disabled:opacity-60"
+            >
+              {searching ? "..." : "Tìm"}
+            </button>
+            {(hasSearched || searchQuery) && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                className="shrink-0 rounded-xl border border-line bg-page px-2.5 py-1.5 text-xs font-medium text-muted transition hover:bg-bubble-in hover:text-ink"
+              >
+                Xóa
+              </button>
+            )}
+          </form>
+
+          {hasSearched && (
+            <div className="space-y-1.5">
+              {searchResults.length === 0 ? (
+                <p className="rounded-xl border border-line bg-page px-3 py-2 text-xs text-muted">
+                  Không tìm thấy tin nhắn phù hợp.
+                </p>
+              ) : (
+                <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+                  {searchResults.map((msg) => {
+                    const senderMember = conversation.members.find(
+                      (m) => m.user_id === msg.sender_id
+                    );
+                    const senderLabel = senderMember
+                      ? getMemberDisplayName(senderMember)
+                      : msg.sender_name || "Thành viên";
+                    return (
+                      <button
+                        key={msg.id}
+                        type="button"
+                        onClick={() => onJumpToMessage?.(msg.id)}
+                        disabled={!onJumpToMessage}
+                        className={`w-full rounded-xl border border-line bg-page px-2.5 py-2 text-left transition ${
+                          onJumpToMessage
+                            ? "cursor-pointer hover:border-cobalt hover:bg-cobalt-tint"
+                            : "cursor-default"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[11px] font-semibold text-cobalt">
+                            {senderLabel}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-muted">
+                            {formatSnippetTime(msg.created_at)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-xs text-ink">
+                          {msg.content}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Rename Group */}
         {conversation.is_group && (
@@ -293,6 +587,102 @@ export function ChatInfoPanel({
           </div>
         </div>
 
+        {/* Shared Media & Files Gallery */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-muted">
+              Kho ảnh &amp; Tệp
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-line bg-page p-1">
+            <button
+              type="button"
+              onClick={() => setMediaTab("images")}
+              className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                mediaTab === "images"
+                  ? "bg-cobalt text-white"
+                  : "text-muted hover:text-ink"
+              }`}
+            >
+              Ảnh ({sharedImages.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMediaTab("files")}
+              className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                mediaTab === "files"
+                  ? "bg-cobalt text-white"
+                  : "text-muted hover:text-ink"
+              }`}
+            >
+              Tệp ({sharedFiles.length})
+            </button>
+          </div>
+
+          {loadingMedia ? (
+            <p className="rounded-xl border border-line bg-page px-3 py-3 text-center text-xs text-muted">
+              Đang tải...
+            </p>
+          ) : mediaTab === "images" ? (
+            sharedImages.length === 0 ? (
+              <p className="rounded-xl border border-line bg-page px-3 py-3 text-center text-xs text-muted">
+                Chưa có ảnh nào được chia sẻ.
+              </p>
+            ) : (
+              <div className="grid max-h-56 grid-cols-3 gap-1.5 overflow-y-auto pr-0.5">
+                {sharedImages.map((url) => (
+                  <button
+                    key={url}
+                    type="button"
+                    onClick={() => onImageClick?.(url)}
+                    className="group relative aspect-square overflow-hidden rounded-lg border border-line bg-page"
+                    title="Xem ảnh"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={url}
+                      alt="Ảnh chia sẻ"
+                      loading="lazy"
+                      className="h-full w-full object-cover transition group-hover:scale-105"
+                    />
+                  </button>
+                ))}
+              </div>
+            )
+          ) : sharedFiles.length === 0 ? (
+            <p className="rounded-xl border border-line bg-page px-3 py-3 text-center text-xs text-muted">
+              Chưa có tệp nào được chia sẻ.
+            </p>
+          ) : (
+            <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+              {sharedFiles.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-line bg-page px-2.5 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-ink">
+                      {m.file_name || "Tệp đính kèm"}
+                    </p>
+                    <p className="text-[11px] text-muted">
+                      {formatFileSize(m.file_size) || "Tệp"}
+                    </p>
+                  </div>
+                  <a
+                    href={m.file_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-cobalt transition hover:bg-cobalt-tint"
+                  >
+                    Tải về
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Invite Friends directly */}
         {conversation.is_group && (
           <div className="space-y-2.5">
@@ -336,34 +726,72 @@ export function ChatInfoPanel({
           </div>
         )}
 
-        {/* Members */}
+        {/* Members & Nicknames */}
         <div className="space-y-2">
           <span className="block text-xs font-semibold text-muted">
             Thành viên ({conversation.members.length})
           </span>
           <div className="space-y-1.5">
             {conversation.members.map((m) => {
-              const memberLabel =
-                m.username?.trim() ||
-                m.user_email?.split("@")[0] ||
-                "Thành viên Orbit";
+              const displayName = getMemberDisplayName(m);
+              const originalName =
+                m.username?.trim() || m.user_email?.split("@")[0] || "";
+              const hasNickname = Boolean(m.nickname?.trim());
+              const isEditingNick = editingNickUserId === m.user_id;
+
               return (
                 <div
                   key={m.user_id}
-                  className="flex items-center gap-2.5 rounded-xl px-2 py-1.5"
+                  className="rounded-xl border border-transparent px-2 py-1.5 transition hover:border-line hover:bg-page"
                 >
-                  <Avatar src={m.avatar_url} name={memberLabel} size="sm" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-medium text-ink">
-                      {memberLabel}
-                      {m.user_id === userId ? " (Bạn)" : ""}
-                    </p>
-                    {m.role === "admin" && conversation.is_group && (
-                      <p className="text-[11px] text-stone-blue">
-                        Quản trị viên
+                  <div className="flex items-center gap-2.5">
+                    <Avatar src={m.avatar_url} name={displayName} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-medium text-ink">
+                        {displayName}
+                        {m.user_id === userId ? " (Bạn)" : ""}
                       </p>
-                    )}
+                      {hasNickname && originalName && (
+                        <p className="truncate text-[11px] text-muted">
+                          {originalName}
+                        </p>
+                      )}
+                      {m.role === "admin" && conversation.is_group && (
+                        <p className="text-[11px] text-stone-blue">
+                          Quản trị viên
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenNickEditor(m.user_id, m.nickname)
+                      }
+                      className="shrink-0 rounded-lg border border-line bg-surface px-2 py-1 text-[11px] font-medium text-cobalt transition hover:bg-cobalt-tint"
+                    >
+                      {isEditingNick ? "Hủy" : "Đặt biệt danh"}
+                    </button>
                   </div>
+
+                  {isEditingNick && (
+                    <div className="mt-2 flex gap-1.5">
+                      <input
+                        type="text"
+                        value={nickInput}
+                        onChange={(e) => setNickInput(e.target.value)}
+                        placeholder="Nhập biệt danh..."
+                        className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink outline-none focus:border-cobalt"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingNick}
+                        onClick={() => handleSaveNickname(m.user_id)}
+                        className="shrink-0 rounded-lg bg-cobalt px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-cobalt-hover disabled:opacity-60"
+                      >
+                        {savingNick ? "..." : "Lưu"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}

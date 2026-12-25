@@ -10,27 +10,49 @@ import React, {
 } from "react";
 import { useSearchParams } from "next/navigation";
 import { Avatar } from "@/components/Avatar";
-import { ChatInfoPanel } from "@/components/ChatInfoPanel";
-import { OrbitAiModal } from "@/components/OrbitAiModal";
-import { useOrbit } from "@/components/ThemeProvider";
 import {
-  QUICK_REACTIONS,
+  CallModal,
+  type CallMode,
+  type IncomingCallPayload,
+} from "@/components/CallModal";
+import { ChatInfoPanel } from "@/components/ChatInfoPanel";
+import { MessageBubble, type SeenUser } from "@/components/MessageBubble";
+import { OrbitAiModal } from "@/components/OrbitAiModal";
+import { OrbitNotesBar } from "@/components/OrbitNotesBar";
+import { PollCard, PollModal } from "@/components/PollModal";
+import { useOrbit } from "@/components/ThemeProvider";
+import { callOrbitAi } from "@/lib/aiClient";
+import {
   createGroupChat,
+  editMessage,
   fetchMessages,
   getChatBackgroundStyle,
   getConversationAvatar,
   getConversationTitle,
+  getMemberDisplayName,
   listMyConversations,
+  listPolls,
+  markConversationRead,
+  normalizeMessageRow,
+  pinMessage,
   sendMessage,
   startDirectChat,
   toggleReaction,
+  unsendMessage,
 } from "@/lib/chat";
 import { discoverUsers, listMyFriendships } from "@/lib/friends";
-import { uploadOrbitImage, uploadVoiceNote } from "@/lib/media";
+import {
+  uploadChatFile,
+  uploadMultipleChatImages,
+  uploadOrbitImage,
+  uploadVoiceNote,
+} from "@/lib/media";
+import { showOrbitIncomingNotification } from "@/lib/notifications";
 import { getDisplayName } from "@/lib/profile";
 import { playClickSound, playReceiveSound, playSendSound } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import type {
+  ChatPoll,
   ConversationWithDetails,
   DiscoverableUser,
   Message,
@@ -60,7 +82,13 @@ function formatRecTime(seconds: number): string {
 }
 
 function previewTextForMessage(msg: Message): string {
+  if (msg.is_unsent) return "Tin nhắn đã được thu hồi";
   if (msg.audio_url) return "🎤 Tin nhắn thoại";
+  if (msg.file_url) return `📎 ${msg.file_name || "Tệp đính kèm"}`;
+  if (msg.location) return "📍 Đã chia sẻ vị trí";
+  if (msg.attachments && msg.attachments.length > 1) {
+    return `🖼️ Đã gửi ${msg.attachments.length} ảnh`;
+  }
   if (msg.content?.trim()) return msg.content.trim().slice(0, 90);
   if (msg.image_url) return "📷 Đã gửi một ảnh";
   return "Tin nhắn mới";
@@ -80,21 +108,41 @@ function ChatWorkspace() {
   const [search, setSearch] = useState("");
 
   const [messages, setMessages] = useState<Message[]>([]);
+  const [polls, setPolls] = useState<ChatPoll[]>([]);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [hasMore, setHasMore] = useState(false);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
-  const [disappearMins, setDisappearMins] = useState<number | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
+  const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
+  // Composer extra tray (+ menu for File, Location, Poll, AI Quick Replies)
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [smartReplies, setSmartReplies] = useState<string[]>([]);
+  const [loadingReplies, setLoadingReplies] = useState(false);
+
+  // Modals & Drawers
   const [showInfo, setShowInfo] = useState(false);
+  const [pollModalOpen, setPollModalOpen] = useState(false);
+  const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
+  const [forwardingTo, setForwardingTo] = useState<string | null>(null);
   const [aiModal, setAiModal] = useState<{
     open: boolean;
     tab: "summary" | "ask";
   }>({ open: false, tab: "summary" });
+
+  // WebRTC Voice/Video Call
+  const [callState, setCallState] = useState<{
+    open: boolean;
+    mode: CallMode;
+    direction: "outgoing" | "incoming";
+    incomingOffer?: IncomingCallPayload | null;
+  }>({ open: false, mode: "audio", direction: "outgoing", incomingOffer: null });
 
   // New chat / group modal
   const [newChatModal, setNewChatModal] = useState(false);
@@ -111,8 +159,6 @@ function ChatWorkspace() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
-  const [selectedMsgId, setSelectedMsgId] = useState<string | null>(null);
-  const [reactPickerFor, setReactPickerFor] = useState<string | null>(null);
 
   // Voice recording state
   const [recording, setRecording] = useState(false);
@@ -124,23 +170,71 @@ function ChatWorkspace() {
   const shouldSendVoiceRef = useRef(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    setTimeout(() => {
+      setToast((cur) => (cur === text ? null : cur));
+    }, 2200);
+  }, []);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeId) ?? null,
     [conversations, activeId]
   );
 
+  const myMembership = useMemo(
+    () => activeConv?.members.find((m) => m.user_id === userId) ?? null,
+    [activeConv, userId]
+  );
+
+  const isConvMuted = Boolean(myMembership?.is_muted);
+
   const memberNames = useMemo(() => {
     const map: Record<string, string> = {};
     if (activeConv) {
       for (const m of activeConv.members) {
-        map[m.user_id] =
-          m.username?.trim() || m.user_email?.split("@")[0] || "Thành viên";
+        map[m.user_id] = getMemberDisplayName(m);
       }
     }
     return map;
   }, [activeConv]);
+
+  // Compute Seen avatars per message (latest message read by each other member)
+  const seenByMessageId = useMemo(() => {
+    const result = new Map<string, SeenUser[]>();
+    if (!activeConv || !userId || messages.length === 0) return result;
+
+    for (const member of activeConv.members) {
+      if (member.user_id === userId || !member.last_read_at) continue;
+      const readMs = new Date(member.last_read_at).getTime();
+      if (Number.isNaN(readMs)) continue;
+
+      let lastSeenId: string | null = null;
+      for (const m of messages) {
+        if (new Date(m.created_at).getTime() <= readMs) {
+          lastSeenId = m.id;
+        }
+      }
+      if (lastSeenId) {
+        const list = result.get(lastSeenId) ?? [];
+        list.push({
+          user_id: member.user_id,
+          name: getMemberDisplayName(member),
+          avatar_url: member.avatar_url,
+        });
+        result.set(lastSeenId, list);
+      }
+    }
+    return result;
+  }, [activeConv, userId, messages]);
+
+  const pinnedMessage = useMemo(() => {
+    if (!activeConv?.pinned_message_id) return null;
+    return messages.find((m) => m.id === activeConv.pinned_message_id) ?? null;
+  }, [activeConv, messages]);
 
   const loadConversations = useCallback(async () => {
     if (!userId) return;
@@ -167,124 +261,201 @@ function ChatWorkspace() {
     const id = requestAnimationFrame(() => {
       void loadConversations();
     });
-    return () => cancelAnimationFrame(id);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") {
+        void loadConversations();
+      }
+    };
+    const interval = setInterval(refreshIfVisible, 9000);
+    window.addEventListener("focus", refreshIfVisible);
+    document.addEventListener("visibilitychange", refreshIfVisible);
+    return () => {
+      cancelAnimationFrame(id);
+      clearInterval(interval);
+      window.removeEventListener("focus", refreshIfVisible);
+      document.removeEventListener("visibilitychange", refreshIfVisible);
+    };
   }, [loadConversations]);
 
-  // Load accepted friends when opening the New Chat / Group modal
-  const openNewChatModal = async () => {
-    playClickSound();
-    setModalError(null);
-    setSelectedFriendIds([]);
-    setNewChatModal(true);
-    if (!userId) return;
-    try {
-      const [friendships, users] = await Promise.all([
-        listMyFriendships(userId),
-        discoverUsers(""),
-      ]);
-      const acceptedIds = new Set<string>();
-      for (const f of friendships) {
-        if (f.status === "accepted") {
-          acceptedIds.add(
-            f.requester_id === userId ? f.addressee_id : f.requester_id
+  const ingestIncomingMessage = useCallback(
+    (incomingRaw: Message) => {
+      const normalized = normalizeMessageRow(incomingRaw);
+      let wasAdded = false;
+      setMessages((prev) => {
+        const existsIdx = prev.findIndex((m) => m.id === normalized.id);
+        if (existsIdx >= 0) {
+          const next = [...prev];
+          next[existsIdx] = {
+            ...normalized,
+            reactions: prev[existsIdx].reactions ?? normalized.reactions ?? [],
+          };
+          return next;
+        }
+        wasAdded = true;
+        return [...prev, normalized];
+      });
+      setConversations((prev) =>
+        prev
+          .map((c) =>
+            c.id === normalized.conversation_id
+              ? {
+                  ...c,
+                  last_message_text: previewTextForMessage(normalized),
+                  last_message_at: normalized.created_at,
+                }
+              : c
+          )
+          .sort((a, b) => b.last_message_at.localeCompare(a.last_message_at))
+      );
+
+      if (wasAdded && normalized.sender_id !== userId) {
+        if (!isConvMuted) {
+          playReceiveSound();
+          void showOrbitIncomingNotification(
+            normalized.sender_name || "Tin nhắn mới trên Orbit",
+            previewTextForMessage(normalized),
+            `/chat?c=${normalized.conversation_id}`
           );
         }
+        if (userId) {
+          void markConversationRead(normalized.conversation_id, userId);
+        }
       }
-      setFriendsForGroup(users.filter((u) => acceptedIds.has(u.user_id)));
-    } catch {
-      // optional friend picker
-    }
-  };
+      if (wasAdded) {
+        setTimeout(
+          () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
+          40
+        );
+      }
+    },
+    [userId, isConvMuted]
+  );
 
-  // Load messages + subscribe realtime for active conversation
+  // Active conversation: 3-Layer Realtime + Polls + Incoming WebRTC Call Listener
   useEffect(() => {
     if (!activeId || !userId) return;
     let mounted = true;
 
-    const load = async () => {
-      setLoadingMsgs(true);
+    const loadPollsSafe = async () => {
+      const pList = await listPolls(activeId).catch(() => []);
+      if (mounted) setPolls(pList);
+    };
+
+    const syncLatest = async (isInitial = false) => {
+      if (isInitial) setLoadingMsgs(true);
       try {
-        const list = await fetchMessages(activeId, { limit: 35 });
+        const latest = await fetchMessages(activeId, { limit: 35 });
         if (!mounted) return;
-        setMessages(list);
-        setHasMore(list.length >= 35);
-        setTimeout(
-          () => bottomRef.current?.scrollIntoView({ behavior: "auto" }),
-          50
-        );
+        if (isInitial) {
+          setMessages(latest);
+          setHasMore(latest.length >= 35);
+          void markConversationRead(activeId, userId);
+          setTimeout(
+            () => bottomRef.current?.scrollIntoView({ behavior: "auto" }),
+            50
+          );
+        } else {
+          setMessages((prev) => {
+            const existingMap = new Map(prev.map((m) => [m.id, m]));
+            let changed = false;
+            let gotNewOtherMsg = false;
+            let latestOther: Message | null = null;
+
+            for (const item of latest) {
+              const old = existingMap.get(item.id);
+              if (!old) {
+                existingMap.set(item.id, item);
+                changed = true;
+                if (item.sender_id !== userId) {
+                  gotNewOtherMsg = true;
+                  latestOther = item;
+                }
+              } else if (
+                old.content !== item.content ||
+                old.is_unsent !== item.is_unsent ||
+                old.edited_at !== item.edited_at ||
+                (old.reactions?.length ?? 0) !== (item.reactions?.length ?? 0)
+              ) {
+                existingMap.set(item.id, item);
+                changed = true;
+              }
+            }
+
+            if (!changed) return prev;
+            const merged = Array.from(existingMap.values()).sort((a, b) =>
+              a.created_at.localeCompare(b.created_at)
+            );
+            if (gotNewOtherMsg && latestOther) {
+              if (!isConvMuted) {
+                playReceiveSound();
+                void showOrbitIncomingNotification(
+                  latestOther.sender_name || "Tin nhắn mới trên Orbit",
+                  previewTextForMessage(latestOther),
+                  `/chat?c=${activeId}`
+                );
+              }
+              void markConversationRead(activeId, userId);
+              setTimeout(
+                () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
+                40
+              );
+            }
+            return merged;
+          });
+        }
       } catch (err) {
-        if (mounted) {
+        if (mounted && isInitial) {
           setErrorBanner(
             err instanceof Error ? err.message : "Không thể tải tin nhắn."
           );
         }
       } finally {
-        if (mounted) setLoadingMsgs(false);
+        if (mounted && isInitial) setLoadingMsgs(false);
       }
     };
 
-    void load();
+    void syncLatest(true);
+    void loadPollsSafe();
 
     const ch = supabase
-      .channel(`orbit_chat_${activeId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "messages",
-          filter: `conversation_id=eq.${activeId}`,
-        },
-        (payload) => {
-          const incoming = payload.new as Message;
-          const normalized: Message = {
-            ...incoming,
-            content: incoming.content ?? "",
-            image_url: incoming.image_url ?? "",
-            audio_url: incoming.audio_url ?? "",
-            sender_name: incoming.sender_name ?? "",
-            reactions: [],
-          };
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === normalized.id)) return prev;
-            return [...prev, normalized];
-          });
-          setConversations((prev) =>
-            prev
-              .map((c) =>
-                c.id === activeId
-                  ? {
-                      ...c,
-                      last_message_text: previewTextForMessage(normalized),
-                      last_message_at: normalized.created_at,
-                    }
-                  : c
-              )
-              .sort((a, b) =>
-                b.last_message_at.localeCompare(a.last_message_at)
-              )
-          );
-          if (normalized.sender_id !== userId) {
-            playReceiveSound();
-          }
-          setTimeout(
-            () => bottomRef.current?.scrollIntoView({ behavior: "smooth" }),
-            40
-          );
+      .channel(`orbit_chat_${activeId}`, {
+        config: { broadcast: { self: false } },
+      })
+      .on("broadcast", { event: "new_message" }, (payload) => {
+        const msg = payload.payload as Message | undefined;
+        if (msg?.id && msg.conversation_id === activeId) {
+          ingestIncomingMessage(msg);
         }
-      )
+      })
+      .on("broadcast", { event: "message_updated" }, (payload) => {
+        const msg = payload.payload as Message | undefined;
+        if (msg?.id && msg.conversation_id === activeId) {
+          ingestIncomingMessage(msg);
+        }
+      })
+      .on("broadcast", { event: "reaction_changed" }, () => {
+        void syncLatest(false);
+      })
+      .on("broadcast", { event: "poll_changed" }, () => {
+        void loadPollsSafe();
+      })
       .on(
         "postgres_changes",
         {
           event: "*",
           schema: "public",
-          table: "message_reactions",
+          table: "messages",
+          filter: `conversation_id=eq.${activeId}`,
         },
-        async () => {
-          const refreshed = await fetchMessages(activeId, { limit: 35 }).catch(
-            () => null
-          );
-          if (mounted && refreshed) setMessages(refreshed);
+        (payload) => {
+          if (payload.new) ingestIncomingMessage(payload.new as Message);
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "message_reactions" },
+        () => {
+          void syncLatest(false);
         }
       )
       .on("broadcast", { event: "typing" }, (payload) => {
@@ -302,13 +473,52 @@ function ChatWorkspace() {
 
     channelRef.current = ch;
 
+    // Listen for incoming WebRTC calls on this conversation
+    const callListenCh = supabase
+      .channel(`orbit_call_${activeId}`, {
+        config: { broadcast: { self: false } },
+      })
+      .on("broadcast", { event: "call_offer" }, (msg) => {
+        const data = msg.payload as IncomingCallPayload | undefined;
+        if (!mounted || !data || data.callerId === userId || !data.offer) return;
+        setCallState({
+          open: true,
+          mode: data.mode || "audio",
+          direction: "incoming",
+          incomingOffer: data,
+        });
+      })
+      .subscribe();
+
+    const pollId = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncLatest(false);
+      }
+    }, 3500);
+
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void syncLatest(false);
+        void loadPollsSafe();
+      }
+    };
+    window.addEventListener("focus", handleResume);
+    window.addEventListener("online", handleResume);
+    document.addEventListener("visibilitychange", handleResume);
+
     return () => {
       mounted = false;
+      clearInterval(pollId);
+      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("online", handleResume);
+      document.removeEventListener("visibilitychange", handleResume);
       setTypingUsers([]);
+      setSmartReplies([]);
       void supabase.removeChannel(ch);
+      void supabase.removeChannel(callListenCh);
       channelRef.current = null;
     };
-  }, [activeId, userId]);
+  }, [activeId, userId, isConvMuted, ingestIncomingMessage]);
 
   const stopRecordingCleanup = useCallback(() => {
     if (recTimerRef.current) {
@@ -331,7 +541,39 @@ function ChatWorkspace() {
     };
   }, [stopRecordingCleanup]);
 
-  const appendSentMessage = (sent: Message) => {
+  const openNewChatModal = async () => {
+    playClickSound();
+    setModalError(null);
+    setSelectedFriendIds([]);
+    setNewChatModal(true);
+    if (!userId) return;
+    try {
+      const [friendships, users] = await Promise.all([
+        listMyFriendships(userId),
+        discoverUsers(""),
+      ]);
+      const acceptedIds = new Set<string>();
+      for (const f of friendships) {
+        if (f.status === "accepted") {
+          acceptedIds.add(
+            f.requester_id === userId ? f.addressee_id : f.requester_id
+          );
+        }
+      }
+      setFriendsForGroup(users.filter((u) => acceptedIds.has(u.user_id)));
+    } catch {
+      // optional
+    }
+  };
+
+  const broadcastAndAppend = (sent: Message) => {
+    if (channelRef.current) {
+      void channelRef.current.send({
+        type: "broadcast",
+        event: "new_message",
+        payload: sent,
+      });
+    }
     setMessages((prev) =>
       prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]
     );
@@ -370,12 +612,42 @@ function ChatWorkspace() {
     }
   };
 
-  const handleSendText = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeId || !userId || !draft.trim() || sending) return;
+  const sendTextDirect = async (textToSend: string) => {
+    if (!activeId || !userId || !textToSend.trim() || sending) return;
     setSending(true);
     setErrorBanner(null);
-    const text = draft.trim();
+    setSmartReplies([]);
+    const clean = textToSend.trim();
+
+    if (editingMsg) {
+      const targetId = editingMsg.id;
+      setEditingMsg(null);
+      setDraft("");
+      try {
+        const updated = await editMessage(targetId, clean);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === targetId ? { ...updated, reactions: m.reactions } : m
+          )
+        );
+        if (channelRef.current) {
+          void channelRef.current.send({
+            type: "broadcast",
+            event: "message_updated",
+            payload: updated,
+          });
+        }
+        showToast("Đã sửa tin nhắn");
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : "Không thể sửa tin nhắn."
+        );
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     setDraft("");
     const replyId = replyTo?.id ?? null;
     setReplyTo(null);
@@ -385,48 +657,163 @@ function ChatWorkspace() {
         conversationId: activeId,
         senderId: userId,
         senderName: myDisplayName,
-        content: text,
+        content: clean,
         replyToId: replyId,
-        disappearMinutes: disappearMins,
       });
       playSendSound();
-      appendSentMessage(sent);
+      broadcastAndAppend(sent);
     } catch (err) {
-      setDraft(text);
+      setDraft(clean);
       setErrorBanner(err instanceof Error ? err.message : "Gửi tin thất bại.");
     } finally {
       setSending(false);
     }
   };
 
-  const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSendText = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendTextDirect(draft);
+  };
+
+  // Multi-photo album (1 to 6 images)
+  const handleImagesPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (fileList.length === 0 || !activeId || !userId) return;
+    setUploadingMedia(true);
+    setPlusOpen(false);
+    setErrorBanner(null);
+    try {
+      if (fileList.length === 1) {
+        const imageUrl = await uploadOrbitImage(userId, "chat", fileList[0]);
+        const sent = await sendMessage({
+          conversationId: activeId,
+          senderId: userId,
+          senderName: myDisplayName,
+          imageUrl,
+          replyToId: replyTo?.id ?? null,
+        });
+        setReplyTo(null);
+        playSendSound();
+        broadcastAndAppend(sent);
+      } else {
+        const urls = await uploadMultipleChatImages(userId, fileList);
+        const sent = await sendMessage({
+          conversationId: activeId,
+          senderId: userId,
+          senderName: myDisplayName,
+          attachments: urls,
+          imageUrl: urls[0],
+          replyToId: replyTo?.id ?? null,
+        });
+        setReplyTo(null);
+        playSendSound();
+        broadcastAndAppend(sent);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Tải ảnh thất bại.");
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  // File attachment (PDF, Word, ZIP <= 10MB)
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || !activeId || !userId) return;
-    setUploadingImage(true);
+    setUploadingMedia(true);
+    setPlusOpen(false);
     setErrorBanner(null);
     try {
-      const imageUrl = await uploadOrbitImage(userId, "chat", file);
+      const uploaded = await uploadChatFile(userId, file);
       const sent = await sendMessage({
         conversationId: activeId,
         senderId: userId,
         senderName: myDisplayName,
-        imageUrl,
+        fileUrl: uploaded.url,
+        fileName: uploaded.name,
+        fileSize: uploaded.size,
         replyToId: replyTo?.id ?? null,
-        disappearMinutes: disappearMins,
       });
       setReplyTo(null);
       playSendSound();
-      appendSentMessage(sent);
+      broadcastAndAppend(sent);
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Tải ảnh thất bại.");
+      setErrorBanner(err instanceof Error ? err.message : "Tải tệp thất bại.");
     } finally {
-      setUploadingImage(false);
+      setUploadingMedia(false);
+    }
+  };
+
+  // Share Location
+  const handleShareLocation = () => {
+    if (!activeId || !userId) return;
+    setPlusOpen(false);
+    if (!("geolocation" in navigator)) {
+      setErrorBanner("Thiết bị không hỗ trợ định vị.");
+      return;
+    }
+    setUploadingMedia(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const sent = await sendMessage({
+            conversationId: activeId,
+            senderId: userId,
+            senderName: myDisplayName,
+            location: {
+              lat: Number(pos.coords.latitude.toFixed(6)),
+              lng: Number(pos.coords.longitude.toFixed(6)),
+              label: "Vị trí hiện tại của tôi",
+            },
+          });
+          playSendSound();
+          broadcastAndAppend(sent);
+        } catch (err) {
+          setErrorBanner(
+            err instanceof Error ? err.message : "Gửi vị trí thất bại."
+          );
+        } finally {
+          setUploadingMedia(false);
+        }
+      },
+      () => {
+        setUploadingMedia(false);
+        setErrorBanner("Không thể lấy vị trí. Hãy cấp quyền GPS.");
+      },
+      { timeout: 10000 }
+    );
+  };
+
+  // AI Smart Quick Replies
+  const handleFetchSmartReplies = async () => {
+    if (messages.length === 0 || loadingReplies) return;
+    setPlusOpen(false);
+    setLoadingReplies(true);
+    setErrorBanner(null);
+    try {
+      const recentMessages = messages.slice(-12).map((m) => ({
+        sender: memberNames[m.sender_id] || m.sender_name || "Thành viên",
+        text: previewTextForMessage(m),
+      }));
+      const res = await callOrbitAi<{ replies: string[] }>(
+        "/api/ai/smart-replies",
+        { recentMessages }
+      );
+      setSmartReplies(res.replies ?? []);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Không thể gợi ý trả lời nhanh."
+      );
+    } finally {
+      setLoadingReplies(false);
     }
   };
 
   const startVoiceRecording = async () => {
     if (!activeId || !userId || recording) return;
+    setPlusOpen(false);
     setErrorBanner(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -457,11 +844,10 @@ function ChatWorkspace() {
             senderName: myDisplayName,
             audioUrl,
             replyToId: replyTo?.id ?? null,
-            disappearMinutes: disappearMins,
           });
           setReplyTo(null);
           playSendSound();
-          appendSentMessage(sent);
+          broadcastAndAppend(sent);
         } catch (err) {
           setErrorBanner(
             err instanceof Error ? err.message : "Gửi tin nhắn thoại thất bại."
@@ -512,20 +898,140 @@ function ChatWorkspace() {
     }
   };
 
-  const handleReact = async (msg: Message, emoji: string) => {
-    if (!userId || !activeId) return;
-    setReactPickerFor(null);
-    setSelectedMsgId(null);
+  const handleReply = useCallback((msg: Message) => {
+    setEditingMsg(null);
+    setReplyTo(msg);
+    setTimeout(() => inputRef.current?.focus(), 30);
+  }, []);
+
+  const handleCopy = useCallback(
+    (msg: Message) => {
+      if (!msg.content) return;
+      void navigator.clipboard?.writeText(msg.content);
+      showToast("Đã sao chép tin nhắn");
+    },
+    [showToast]
+  );
+
+  const handlePin = useCallback(
+    async (msg: Message) => {
+      if (!activeId) return;
+      try {
+        await pinMessage(activeId, msg.id);
+        await loadConversations();
+        showToast("Đã ghim tin nhắn");
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : "Không thể ghim tin nhắn."
+        );
+      }
+    },
+    [activeId, loadConversations, showToast]
+  );
+
+  const handleUnpin = async () => {
+    if (!activeId) return;
     try {
-      await toggleReaction(msg.id, userId, emoji, msg.reactions);
-      const refreshed = await fetchMessages(activeId, { limit: 35 });
-      setMessages(refreshed);
-    } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : "Không thể thả cảm xúc."
-      );
+      await pinMessage(activeId, null);
+      await loadConversations();
+      showToast("Đã bỏ ghim");
+    } catch {
+      // ignore
     }
   };
+
+  const handleEditStart = useCallback((msg: Message) => {
+    setReplyTo(null);
+    setEditingMsg(msg);
+    setDraft(msg.content || "");
+    setTimeout(() => inputRef.current?.focus(), 30);
+  }, []);
+
+  const handleUnsend = useCallback(
+    async (msg: Message) => {
+      try {
+        const updated = await unsendMessage(msg.id);
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msg.id ? updated : m))
+        );
+        if (channelRef.current) {
+          void channelRef.current.send({
+            type: "broadcast",
+            event: "message_updated",
+            payload: updated,
+          });
+        }
+        showToast("Đã thu hồi tin nhắn");
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : "Không thể thu hồi tin nhắn."
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const handleForwardTo = async (targetConvId: string) => {
+    if (!forwardMsg || !userId) return;
+    setForwardingTo(targetConvId);
+    try {
+      await sendMessage({
+        conversationId: targetConvId,
+        senderId: userId,
+        senderName: myDisplayName,
+        content: forwardMsg.content || "",
+        imageUrl: forwardMsg.image_url || "",
+        audioUrl: forwardMsg.audio_url || "",
+        fileUrl: forwardMsg.file_url || "",
+        fileName: forwardMsg.file_name || "",
+        fileSize: forwardMsg.file_size || 0,
+        attachments: forwardMsg.attachments || [],
+        location: forwardMsg.location || null,
+      });
+      setForwardMsg(null);
+      showToast("Đã chuyển tiếp tin nhắn");
+      void loadConversations();
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Chuyển tiếp thất bại."
+      );
+    } finally {
+      setForwardingTo(null);
+    }
+  };
+
+  const handleReact = useCallback(
+    async (msg: Message, emoji: string) => {
+      if (!userId || !activeId) return;
+      try {
+        await toggleReaction(msg.id, userId, emoji, msg.reactions);
+        if (channelRef.current) {
+          void channelRef.current.send({
+            type: "broadcast",
+            event: "reaction_changed",
+            payload: { messageId: msg.id },
+          });
+        }
+        const refreshed = await fetchMessages(activeId, { limit: 35 });
+        setMessages(refreshed);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : "Không thể thả cảm xúc."
+        );
+      }
+    },
+    [userId, activeId]
+  );
+
+  const jumpToMessage = useCallback((messageId: string) => {
+    setShowInfo(false);
+    const el = document.getElementById(`msg-${messageId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedId(messageId);
+      setTimeout(() => setHighlightedId(null), 1800);
+    }
+  }, []);
 
   const toggleFriendSelection = (uid: string) => {
     setSelectedFriendIds((prev) =>
@@ -586,13 +1092,13 @@ function ChatWorkspace() {
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-page">
-      {/* Left Sidebar: Conversation List */}
+      {/* Left Sidebar: Notes + Conversation List */}
       <section
         className={`flex h-full w-full shrink-0 flex-col border-r border-line bg-surface md:w-[320px] lg:w-[350px] ${
           activeId ? "hidden md:flex" : "flex"
         }`}
       >
-        <div className="flex h-16 shrink-0 items-center justify-between px-4">
+        <div className="flex h-16 shrink-0 items-center justify-between px-4 pt-[env(safe-area-inset-top)]">
           <h1 className="text-xl font-bold tracking-tight text-ink">
             Đoạn chat
           </h1>
@@ -609,7 +1115,7 @@ function ChatWorkspace() {
           </button>
         </div>
 
-        <div className="px-4 pb-3">
+        <div className="px-4 pb-2">
           <input
             type="search"
             value={search}
@@ -618,6 +1124,13 @@ function ChatWorkspace() {
             className="w-full rounded-full border border-line bg-page px-4 py-2 text-sm text-ink placeholder:text-muted outline-none transition focus:border-cobalt"
           />
         </div>
+
+        {/* Feature #5: 24h Orbit Notes Bar */}
+        <OrbitNotesBar
+          userId={userId}
+          userAvatar={profile?.avatar_url}
+          userName={myDisplayName}
+        />
 
         <div className="flex-1 overflow-y-auto px-2 pb-4">
           {loadingList ? (
@@ -647,6 +1160,9 @@ function ChatWorkspace() {
                 const selected = conv.id === activeId;
                 const preview =
                   conv.last_message_text?.trim() || "Bắt đầu cuộc trò chuyện";
+                const muted = Boolean(
+                  conv.members.find((m) => m.user_id === userId)?.is_muted
+                );
 
                 return (
                   <button
@@ -656,8 +1172,8 @@ function ChatWorkspace() {
                       setActiveId(conv.id);
                       setShowInfo(false);
                       setReplyTo(null);
-                      setSelectedMsgId(null);
-                      setReactPickerFor(null);
+                      setEditingMsg(null);
+                      setPlusOpen(false);
                     }}
                     className={`flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
                       selected ? "bg-cobalt-tint" : "hover:bg-page"
@@ -679,6 +1195,7 @@ function ChatWorkspace() {
                           {title}
                         </span>
                         <span className="shrink-0 text-[11px] text-muted">
+                          {muted ? "🔕 " : ""}
                           {formatListTime(conv.last_message_at || conv.created_at)}
                         </span>
                       </div>
@@ -701,8 +1218,10 @@ function ChatWorkspace() {
 
       {/* Right Main Chat Pane */}
       <section
-        className={`relative flex min-w-0 flex-1 flex-col bg-page ${
-          activeId ? "flex" : "hidden md:flex"
+        className={`flex min-w-0 flex-1 flex-col bg-page ${
+          activeId
+            ? "fixed inset-0 z-30 flex md:static md:inset-auto md:z-auto"
+            : "hidden md:flex"
         }`}
       >
         {!activeConv ? (
@@ -723,12 +1242,12 @@ function ChatWorkspace() {
         ) : (
           <div className="flex h-full min-w-0 flex-1 overflow-hidden">
             <div
-              className="flex min-w-0 flex-1 flex-col bg-surface"
+              className="relative flex min-w-0 flex-1 flex-col bg-surface"
               style={getChatBackgroundStyle(activeConv.wallpaper)}
             >
               {/* Frosted Porcelain Header */}
-              <header className="porcelain-glass z-10 flex h-16 shrink-0 items-center justify-between gap-2 border-b border-line px-3 sm:px-4">
-                <div className="flex min-w-0 items-center gap-2.5">
+              <header className="porcelain-glass z-10 flex min-h-16 shrink-0 items-center justify-between gap-2 border-b border-line px-2.5 pt-[env(safe-area-inset-top)] sm:px-4">
+                <div className="flex min-w-0 items-center gap-2 py-2">
                   <button
                     type="button"
                     onClick={() => setActiveId(null)}
@@ -768,11 +1287,53 @@ function ChatWorkspace() {
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
+                {/* Header Action Buttons (Voice Call, Video Call, AI, Info) */}
+                <div className="flex shrink-0 items-center gap-1">
+                  {!activeConv.is_group && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCallState({
+                            open: true,
+                            mode: "audio",
+                            direction: "outgoing",
+                            incomingOffer: null,
+                          })
+                        }
+                        className="flex h-9 w-9 items-center justify-center rounded-full text-cobalt transition hover:bg-cobalt-tint"
+                        title="Gọi thoại"
+                        aria-label="Gọi thoại"
+                      >
+                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                        </svg>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCallState({
+                            open: true,
+                            mode: "video",
+                            direction: "outgoing",
+                            incomingOffer: null,
+                          })
+                        }
+                        className="flex h-9 w-9 items-center justify-center rounded-full text-cobalt transition hover:bg-cobalt-tint"
+                        title="Gọi video"
+                        aria-label="Gọi video"
+                      >
+                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5" />
+                          <rect x="2" y="6" width="14" height="12" rx="2" />
+                        </svg>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => setAiModal({ open: true, tab: "summary" })}
-                    className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-cobalt transition hover:bg-cobalt-tint"
+                    className="rounded-full border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-cobalt transition hover:bg-cobalt-tint"
                     title="Mở Orbit AI"
                   >
                     AI
@@ -796,6 +1357,32 @@ function ChatWorkspace() {
                 </div>
               </header>
 
+              {/* Feature #4: Pinned Message Bar */}
+              {pinnedMessage && !pinnedMessage.is_unsent && (
+                <div className="flex items-center justify-between gap-2 border-b border-line bg-page px-3.5 py-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => jumpToMessage(pinnedMessage.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    <span className="shrink-0 font-semibold text-cobalt">
+                      📌 Đã ghim:
+                    </span>
+                    <span className="truncate text-ink">
+                      {previewTextForMessage(pinnedMessage)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleUnpin()}
+                    className="shrink-0 text-muted hover:text-ink"
+                    title="Bỏ ghim"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
               {errorBanner && (
                 <div
                   className="flex items-center justify-between border-b px-4 py-2 text-xs font-medium"
@@ -816,8 +1403,15 @@ function ChatWorkspace() {
                 </div>
               )}
 
-              {/* Messages Stream */}
-              <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-4 sm:px-5">
+              {/* Toast notification */}
+              {toast && (
+                <div className="pointer-events-none absolute top-20 left-1/2 z-40 -translate-x-1/2 rounded-full border border-line bg-surface px-3.5 py-1.5 text-xs font-semibold text-cobalt">
+                  {toast}
+                </div>
+              )}
+
+              {/* Messages & Active Polls Stream */}
+              <div className="flex-1 space-y-2.5 overflow-x-hidden overflow-y-auto px-3 pt-10 pb-4 sm:px-5">
                 {hasMore && (
                   <div className="flex justify-center pb-2">
                     <button
@@ -827,6 +1421,32 @@ function ChatWorkspace() {
                     >
                       Tải tin nhắn cũ hơn
                     </button>
+                  </div>
+                )}
+
+                {/* Feature #3: Group Polls */}
+                {polls.length > 0 && (
+                  <div className="space-y-2 pb-2">
+                    {polls.slice(0, 2).map((poll) => (
+                      <PollCard
+                        key={poll.id}
+                        poll={poll}
+                        userId={userId}
+                        onVoted={async () => {
+                          const pList = await listPolls(activeConv.id).catch(
+                            () => []
+                          );
+                          setPolls(pList);
+                          if (channelRef.current) {
+                            void channelRef.current.send({
+                              type: "broadcast",
+                              event: "poll_changed",
+                              payload: {},
+                            });
+                          }
+                        }}
+                      />
+                    ))}
                   </div>
                 )}
 
@@ -856,229 +1476,92 @@ function ChatWorkspace() {
                       memberNames[msg.sender_id] ||
                       msg.sender_name ||
                       "Thành viên";
-                    const replied = msg.reply_to_id
+                    const repliedMsg = msg.reply_to_id
                       ? messages.find((m) => m.id === msg.reply_to_id)
                       : null;
-                    const actionsOpen = selectedMsgId === msg.id;
-
-                    const reactionGroups = new Map<string, number>();
-                    for (const r of msg.reactions ?? []) {
-                      reactionGroups.set(
-                        r.emoji,
-                        (reactionGroups.get(r.emoji) ?? 0) + 1
-                      );
-                    }
 
                     return (
-                      <div
+                      <MessageBubble
                         key={msg.id}
-                        className={`group flex items-end gap-2 ${
-                          isMine ? "justify-end" : "justify-start"
-                        }`}
-                      >
-                        {!isMine && (
-                          <div className="w-7 shrink-0">
-                            {showSenderMeta ? (
-                              <Avatar
-                                src={senderMember?.avatar_url}
-                                name={senderLabel}
-                                size="xs"
-                              />
-                            ) : null}
-                          </div>
-                        )}
-
-                        <div
-                          className={`flex max-w-[78%] flex-col sm:max-w-[68%] ${
-                            isMine ? "items-end" : "items-start"
-                          }`}
-                        >
-                          {showSenderMeta && activeConv.is_group && (
-                            <span className="mb-1 ml-2 text-[11px] font-medium text-muted">
-                              {senderLabel}
-                            </span>
-                          )}
-
-                          {replied && (
-                            <div className="mb-1 max-w-full truncate rounded-xl border border-line bg-page px-2.5 py-1 text-[11px] text-muted">
-                              ↩{" "}
-                              {replied.content ||
-                                (replied.audio_url
-                                  ? "Tin nhắn thoại"
-                                  : "Hình ảnh")}
-                            </div>
-                          )}
-
-                          <div className="relative flex items-center gap-1.5">
-                            {isMine && (
-                              <div
-                                className={`items-center gap-1 ${
-                                  actionsOpen ? "flex" : "hidden group-hover:flex"
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setReplyTo(msg);
-                                    setSelectedMsgId(null);
-                                  }}
-                                  className="rounded-full p-1 text-xs text-muted hover:bg-bubble-in hover:text-ink"
-                                  title="Trả lời"
-                                >
-                                  ↩
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReactPickerFor((cur) =>
-                                      cur === msg.id ? null : msg.id
-                                    )
-                                  }
-                                  className="rounded-full p-1 text-xs text-muted hover:bg-bubble-in hover:text-ink"
-                                  title="Thả cảm xúc"
-                                >
-                                  ☺
-                                </button>
-                              </div>
-                            )}
-
-                            <div
-                              onClick={() =>
-                                setSelectedMsgId((cur) =>
-                                  cur === msg.id ? null : msg.id
-                                )
-                              }
-                              className={`cursor-pointer rounded-[20px] px-3.5 py-2 text-sm leading-relaxed ${
-                                isMine
-                                  ? "bg-cobalt text-white"
-                                  : "bg-bubble-in text-ink"
-                              }`}
-                            >
-                              {msg.image_url && (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img
-                                  src={msg.image_url}
-                                  alt="Ảnh trong chat"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setLightboxUrl(msg.image_url);
-                                  }}
-                                  className="mb-1.5 max-h-64 max-w-full cursor-pointer rounded-2xl object-cover"
-                                />
-                              )}
-
-                              {msg.audio_url && (
-                                <audio
-                                  controls
-                                  src={msg.audio_url}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="mb-1 h-9 w-[210px] max-w-full"
-                                />
-                              )}
-
-                              {msg.content && (
-                                <p className="whitespace-pre-wrap break-words">
-                                  {msg.content}
-                                </p>
-                              )}
-
-                              <div
-                                className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
-                                  isMine ? "text-white/75" : "text-muted"
-                                }`}
-                              >
-                                {msg.vanish_at && <span>⏳</span>}
-                                <span>{formatShortTime(msg.created_at)}</span>
-                              </div>
-                            </div>
-
-                            {!isMine && (
-                              <div
-                                className={`items-center gap-1 ${
-                                  actionsOpen ? "flex" : "hidden group-hover:flex"
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReactPickerFor((cur) =>
-                                      cur === msg.id ? null : msg.id
-                                    )
-                                  }
-                                  className="rounded-full p-1 text-xs text-muted hover:bg-bubble-in hover:text-ink"
-                                  title="Thả cảm xúc"
-                                >
-                                  ☺
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setReplyTo(msg);
-                                    setSelectedMsgId(null);
-                                  }}
-                                  className="rounded-full p-1 text-xs text-muted hover:bg-bubble-in hover:text-ink"
-                                  title="Trả lời"
-                                >
-                                  ↩
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Reaction Picker */}
-                          {reactPickerFor === msg.id && (
-                            <div className="mt-1 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1">
-                              {QUICK_REACTIONS.map((emoji) => (
-                                <button
-                                  key={emoji}
-                                  type="button"
-                                  onClick={() => void handleReact(msg, emoji)}
-                                  className="rounded-full p-1 text-sm transition hover:scale-110 hover:bg-bubble-in"
-                                >
-                                  {emoji}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Active Reactions */}
-                          {reactionGroups.size > 0 && (
-                            <div className="mt-1 flex flex-wrap gap-1">
-                              {Array.from(reactionGroups.entries()).map(
-                                ([emoji, count]) => (
-                                  <button
-                                    key={emoji}
-                                    type="button"
-                                    onClick={() => void handleReact(msg, emoji)}
-                                    className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
-                                  >
-                                    {emoji} {count > 1 ? count : ""}
-                                  </button>
-                                )
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                        msg={msg}
+                        isMine={isMine}
+                        isGroup={activeConv.is_group}
+                        showSenderMeta={showSenderMeta}
+                        senderLabel={senderLabel}
+                        senderAvatar={senderMember?.avatar_url}
+                        repliedMsg={repliedMsg}
+                        seenBy={seenByMessageId.get(msg.id) ?? []}
+                        highlighted={highlightedId === msg.id}
+                        onReply={handleReply}
+                        onReact={handleReact}
+                        onImageClick={setLightboxUrl}
+                        onCopy={handleCopy}
+                        onForward={setForwardMsg}
+                        onPin={handlePin}
+                        onEdit={handleEditStart}
+                        onUnsend={handleUnsend}
+                      />
                     );
                   })
                 )}
                 <div ref={bottomRef} />
               </div>
 
-              {/* Reply Preview */}
-              {replyTo && (
+              {/* Feature #14: AI Smart Quick Replies Bar */}
+              {smartReplies.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto border-t border-line bg-page px-3 py-2">
+                  {smartReplies.map((replyText, idx) => (
+                    <button
+                      key={`${replyText}_${idx}`}
+                      type="button"
+                      onClick={() => void sendTextDirect(replyText)}
+                      className="shrink-0 rounded-full border border-cobalt/30 bg-cobalt-tint px-3 py-1 text-xs font-medium text-cobalt transition hover:bg-cobalt hover:text-white"
+                    >
+                      {replyText}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setSmartReplies([])}
+                    className="ml-auto shrink-0 px-1.5 text-xs text-muted hover:text-ink"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Reply or Edit Preview */}
+              {(replyTo || editingMsg) && (
                 <div className="flex items-center justify-between border-t border-line bg-page px-4 py-2 text-xs">
                   <span className="truncate text-muted">
-                    Đang trả lời:{" "}
-                    <strong className="text-ink">
-                      {replyTo.content ||
-                        (replyTo.audio_url ? "Tin nhắn thoại" : "Hình ảnh")}
-                    </strong>
+                    {editingMsg ? (
+                      <>
+                        Đang sửa tin nhắn:{" "}
+                        <strong className="text-cobalt">
+                          {editingMsg.content}
+                        </strong>
+                      </>
+                    ) : replyTo ? (
+                      <>
+                        Đang trả lời{" "}
+                        <strong className="text-ink">
+                          {replyTo.sender_id === userId
+                            ? "chính mình"
+                            : memberNames[replyTo.sender_id] ||
+                              replyTo.sender_name ||
+                              "thành viên"}
+                        </strong>
+                        : {previewTextForMessage(replyTo)}
+                      </>
+                    ) : null}
                   </span>
                   <button
                     type="button"
-                    onClick={() => setReplyTo(null)}
+                    onClick={() => {
+                      setReplyTo(null);
+                      setEditingMsg(null);
+                      setDraft("");
+                    }}
                     className="ml-2 text-muted hover:text-ink"
                   >
                     ✕
@@ -1086,8 +1569,54 @@ function ChatWorkspace() {
                 </div>
               )}
 
+              {/* Plus Attachment Sheet (Files, Location, Group Poll, AI Quick Replies) */}
+              {plusOpen && (
+                <div className="grid grid-cols-4 gap-2 border-t border-line bg-page px-3 py-3 text-center text-[11px] font-medium text-ink">
+                  <label className="flex cursor-pointer flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50">
+                    <span className="text-lg">📎</span>
+                    <span>Tệp</span>
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.txt"
+                      onChange={handleFilePick}
+                      disabled={uploadingMedia}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleShareLocation}
+                    disabled={uploadingMedia}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-lg">📍</span>
+                    <span>Vị trí</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setPollModalOpen(true);
+                    }}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-lg">📊</span>
+                    <span>Bình chọn</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleFetchSmartReplies()}
+                    disabled={loadingReplies}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-lg">✨</span>
+                    <span>{loadingReplies ? "..." : "Gợi ý AI"}</span>
+                  </button>
+                </div>
+              )}
+
               {/* Bottom Composer */}
-              <footer className="porcelain-glass shrink-0 border-t border-line px-2.5 py-2.5 sm:px-4">
+              <footer className="porcelain-glass shrink-0 border-t border-line px-2.5 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:px-4">
                 {recording ? (
                   <div className="flex items-center justify-between gap-2 rounded-full border border-line bg-surface px-3.5 py-2">
                     <span className="text-xs font-semibold text-cobalt">
@@ -1113,11 +1642,27 @@ function ChatWorkspace() {
                 ) : (
                   <form
                     onSubmit={handleSendText}
-                    className="flex w-full min-w-0 items-center gap-1.5 sm:gap-2"
+                    className="flex w-full min-w-0 items-center gap-1 sm:gap-2"
                   >
+                    <button
+                      type="button"
+                      onClick={() => setPlusOpen((prev) => !prev)}
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition ${
+                        plusOpen
+                          ? "bg-cobalt text-white"
+                          : "text-cobalt hover:bg-cobalt-tint"
+                      }`}
+                      title="Thêm (Tệp, Vị trí, Bình chọn, Gợi ý AI)"
+                      aria-label="Mở tiện ích đính kèm"
+                    >
+                      <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 5v14M5 12h14" />
+                      </svg>
+                    </button>
+
                     <label
                       className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-cobalt transition hover:bg-cobalt-tint"
-                      title="Gửi ảnh"
+                      title="Gửi 1 hoặc nhiều ảnh (tối đa 6 ảnh)"
                     >
                       <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
                         <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
@@ -1127,8 +1672,9 @@ function ChatWorkspace() {
                       <input
                         type="file"
                         accept="image/*"
-                        onChange={handleImagePick}
-                        disabled={uploadingImage}
+                        multiple
+                        onChange={handleImagesPick}
+                        disabled={uploadingMedia}
                         className="hidden"
                       />
                     </label>
@@ -1147,31 +1693,17 @@ function ChatWorkspace() {
                       </svg>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDisappearMins((prev) => (prev ? null : 60))
-                      }
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm transition ${
-                        disappearMins
-                          ? "bg-cobalt-tint text-cobalt"
-                          : "text-muted hover:bg-bubble-in hover:text-ink"
-                      }`}
-                      title={
-                        disappearMins
-                          ? "Tin tự hủy sau 1 giờ (Bật)"
-                          : "Bật tin nhắn tự hủy (1 giờ)"
-                      }
-                    >
-                      ⏳
-                    </button>
-
                     <input
+                      ref={inputRef}
                       type="text"
                       value={draft}
                       onChange={(e) => handleTyping(e.target.value)}
                       placeholder={
-                        uploadingImage ? "Đang tải ảnh..." : "Nhắn tin..."
+                        uploadingMedia
+                          ? "Đang tải lên..."
+                          : editingMsg
+                            ? "Sửa nội dung..."
+                            : "Nhắn tin..."
                       }
                       className="min-w-0 flex-1 rounded-full border border-line bg-page px-4 py-2 text-sm text-ink placeholder:text-muted outline-none transition focus:border-cobalt"
                     />
@@ -1201,6 +1733,8 @@ function ChatWorkspace() {
                   userId={userId}
                   onClose={() => setShowInfo(false)}
                   onUpdated={() => void loadConversations()}
+                  onImageClick={setLightboxUrl}
+                  onJumpToMessage={jumpToMessage}
                   onLeft={() => {
                     setShowInfo(false);
                     setActiveId(null);
@@ -1239,6 +1773,106 @@ function ChatWorkspace() {
           memberNames={memberNames}
           onClose={() => setAiModal((prev) => ({ ...prev, open: false }))}
         />
+      )}
+
+      {/* Group Poll Modal */}
+      {activeConv && (
+        <PollModal
+          open={pollModalOpen}
+          conversationId={activeConv.id}
+          userId={userId}
+          onClose={() => setPollModalOpen(false)}
+          onCreated={(poll) => {
+            setPolls((prev) => [poll, ...prev]);
+            if (channelRef.current) {
+              void channelRef.current.send({
+                type: "broadcast",
+                event: "poll_changed",
+                payload: {},
+              });
+            }
+          }}
+        />
+      )}
+
+      {/* WebRTC Voice & Video Call Modal */}
+      {activeConv && callState.open && (
+        <CallModal
+          open={callState.open}
+          mode={callState.mode}
+          direction={callState.direction}
+          conversationId={activeConv.id}
+          peerName={
+            callState.incomingOffer?.callerName ||
+            getConversationTitle(activeConv, userId)
+          }
+          peerAvatar={
+            callState.incomingOffer?.callerAvatar ||
+            getConversationAvatar(activeConv, userId)
+          }
+          myUserId={userId}
+          myName={myDisplayName}
+          myAvatar={profile?.avatar_url}
+          incomingOffer={callState.incomingOffer}
+          onClose={() =>
+            setCallState((prev) => ({
+              ...prev,
+              open: false,
+              incomingOffer: null,
+            }))
+          }
+        />
+      )}
+
+      {/* Forward Message Modal */}
+      {forwardMsg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+          <div className="max-h-[80vh] w-full max-w-sm overflow-y-auto rounded-3xl border border-line bg-surface p-5 text-ink">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold">Chuyển tiếp tin nhắn</h2>
+              <button
+                type="button"
+                onClick={() => setForwardMsg(null)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-bubble-in"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="mt-2 truncate rounded-xl border border-line bg-page px-3 py-2 text-xs text-muted">
+              {previewTextForMessage(forwardMsg)}
+            </p>
+            <div className="mt-3 space-y-1.5">
+              {conversations.map((c) => {
+                const t = getConversationTitle(c, userId);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-line bg-page px-3 py-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Avatar
+                        src={getConversationAvatar(c, userId)}
+                        name={t}
+                        size="sm"
+                      />
+                      <span className="truncate text-xs font-semibold text-ink">
+                        {t}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={forwardingTo === c.id}
+                      onClick={() => void handleForwardTo(c.id)}
+                      className="shrink-0 rounded-full bg-cobalt px-3 py-1 text-[11px] font-semibold text-white hover:bg-cobalt-hover disabled:opacity-50"
+                    >
+                      {forwardingTo === c.id ? "..." : "Gửi"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* New Chat / Group Modal */}

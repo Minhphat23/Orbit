@@ -13,14 +13,25 @@ const beVietnamPro = Be_Vietnam_Pro({
 export const metadata: Metadata = {
   title: "Orbit — Nhắn tin & Liên lạc",
   description:
-    "Ứng dụng nhắn tin hiện đại, tinh gọn với bảng màu Porcelain & Cobalt và trợ lý AI tích hợp.",
+    "Ứng dụng nhắn tin hiện đại với bảng màu Porcelain & Cobalt và trợ lý AI tích hợp.",
   manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Orbit",
+  },
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 1,
+  userScalable: false,
+  viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#F8FAFC" },
     { media: "(prefers-color-scheme: dark)", color: "#0B1320" },
@@ -48,7 +59,7 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="min-h-screen bg-page text-ink antialiased">
+      <body className="min-h-[100dvh] bg-page text-ink antialiased">
         <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>

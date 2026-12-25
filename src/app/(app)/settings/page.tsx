@@ -5,6 +5,11 @@ import { useRouter } from "next/navigation";
 import { Avatar } from "@/components/Avatar";
 import { useOrbit } from "@/components/ThemeProvider";
 import { uploadOrbitImage } from "@/lib/media";
+import {
+  getNotificationPermission,
+  requestOrbitNotificationPermission,
+} from "@/lib/notifications";
+import { clearAppPin, hasPinEnabled, setAppPin } from "@/lib/pinLock";
 import { getDisplayName, saveMyProfile } from "@/lib/profile";
 import { getRecentAccounts, saveRecentAccount } from "@/lib/recentAccounts";
 import { isSoundMuted, playClickSound, setSoundMuted } from "@/lib/sounds";
@@ -19,6 +24,10 @@ export default function SettingsPage() {
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [soundMuted, setSoundMutedState] = useState(() => isSoundMuted());
+  const [notifPerm, setNotifPerm] = useState(() => getNotificationPermission());
+  const [pinOn, setPinOn] = useState(() => hasPinEnabled());
+  const [pinInput, setPinInput] = useState("");
+  const [showPinForm, setShowPinForm] = useState(false);
   const [banner, setBanner] = useState<{
     type: "success" | "error";
     text: string;
@@ -95,6 +104,45 @@ export default function SettingsPage() {
     if (!next) playClickSound();
   };
 
+  const handleEnableNotif = async () => {
+    const perm = await requestOrbitNotificationPermission();
+    setNotifPerm(perm);
+    if (perm === "granted") {
+      setBanner({
+        type: "success",
+        text: "Đã bật thông báo đẩy khi có tin nhắn mới.",
+      });
+    } else if (perm === "denied") {
+      setBanner({
+        type: "error",
+        text: "Trình duyệt/điện thoại đang chặn thông báo. Hãy bật lại trong Cài đặt thiết bị.",
+      });
+    }
+  };
+
+  const handleSavePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{4}$/.test(pinInput)) {
+      setBanner({ type: "error", text: "Mã PIN phải gồm đúng 4 chữ số." });
+      return;
+    }
+    await setAppPin(pinInput);
+    setPinOn(true);
+    setPinInput("");
+    setShowPinForm(false);
+    setBanner({
+      type: "success",
+      text: "Đã bật khóa ứng dụng bằng mã PIN 4 số.",
+    });
+  };
+
+  const handleDisablePin = () => {
+    clearAppPin();
+    setPinOn(false);
+    setShowPinForm(false);
+    setBanner({ type: "success", text: "Đã tắt khóa mã PIN." });
+  };
+
   const handleLogout = async () => {
     await supabase.auth.signOut();
     router.replace("/login");
@@ -104,14 +152,14 @@ export default function SettingsPage() {
 
   return (
     <main className="h-full w-full overflow-y-auto bg-page px-4 py-6 sm:px-6">
-      <div className="mx-auto max-w-2xl space-y-6">
+      <div className="mx-auto max-w-2xl space-y-6 pb-8">
         <header>
           <h1 className="text-2xl font-bold tracking-tight text-ink">
             Cài đặt
           </h1>
           <p className="text-xs text-muted">
-            Quản lý hồ sơ, giao diện Porcelain &amp; Cobalt và tùy chọn âm
-            thanh.
+            Quản lý hồ sơ, giao diện Porcelain &amp; Cobalt, thông báo và khóa
+            riêng tư.
           </p>
         </header>
 
@@ -240,8 +288,38 @@ export default function SettingsPage() {
           </div>
         </section>
 
-        {/* Preferences & Account */}
-        <section className="rounded-3xl border border-line bg-surface p-5 sm:p-6">
+        {/* Notifications, Sound & PIN Privacy */}
+        <section className="rounded-3xl border border-line bg-surface p-5 sm:p-6 space-y-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">
+                Thông báo tin nhắn (Push)
+              </h2>
+              <p className="text-xs text-muted">
+                Nhận thông báo khi ứng dụng chạy nền trên điện thoại / trình
+                duyệt.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleEnableNotif()}
+              disabled={notifPerm === "unsupported"}
+              className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                notifPerm === "granted"
+                  ? "bg-cobalt-tint text-cobalt"
+                  : "bg-cobalt text-white hover:bg-cobalt-hover"
+              } disabled:opacity-50`}
+            >
+              {notifPerm === "granted"
+                ? "Đã bật"
+                : notifPerm === "unsupported"
+                  ? "Không hỗ trợ"
+                  : "Bật ngay"}
+            </button>
+          </div>
+
+          <div className="h-px bg-line" />
+
           <div className="flex items-center justify-between gap-4">
             <div>
               <h2 className="text-sm font-semibold text-ink">
@@ -254,7 +332,7 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={handleToggleSound}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+              className={`shrink-0 rounded-full px-4 py-1.5 text-xs font-semibold transition ${
                 !soundMuted
                   ? "bg-cobalt text-white"
                   : "border border-line bg-page text-muted"
@@ -264,7 +342,62 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          <div className="my-5 h-px bg-line" />
+          <div className="h-px bg-line" />
+
+          {/* 4-Digit App PIN Lock */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-sm font-semibold text-ink">
+                  Khóa ứng dụng bằng mã PIN (4 số)
+                </h2>
+                <p className="text-xs text-muted">
+                  Yêu cầu nhập mã PIN mỗi lần mở lại Orbit trên thiết bị này.
+                </p>
+              </div>
+              {pinOn ? (
+                <button
+                  type="button"
+                  onClick={handleDisablePin}
+                  className="shrink-0 rounded-full border border-line bg-page px-4 py-1.5 text-xs font-semibold text-ink hover:border-cobalt/50"
+                >
+                  Tắt PIN
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowPinForm((prev) => !prev)}
+                  className="shrink-0 rounded-full bg-cobalt px-4 py-1.5 text-xs font-semibold text-white hover:bg-cobalt-hover"
+                >
+                  Đặt PIN
+                </button>
+              )}
+            </div>
+
+            {showPinForm && !pinOn && (
+              <form onSubmit={handleSavePin} className="flex items-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={pinInput}
+                  onChange={(e) =>
+                    setPinInput(e.target.value.replace(/\D/g, "").slice(0, 4))
+                  }
+                  placeholder="Nhập 4 chữ số..."
+                  className="w-40 rounded-xl border border-line bg-page px-3.5 py-2 text-center text-sm font-semibold tracking-[0.4em] text-ink outline-none focus:border-cobalt"
+                />
+                <button
+                  type="submit"
+                  className="rounded-full bg-cobalt px-4 py-2 text-xs font-semibold text-white hover:bg-cobalt-hover"
+                >
+                  Lưu PIN
+                </button>
+              </form>
+            )}
+          </div>
+
+          <div className="h-px bg-line" />
 
           <div className="flex items-center justify-between gap-4">
             <div>

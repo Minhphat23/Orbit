@@ -1,12 +1,15 @@
 "use client";
 
-import React, { Suspense } from "react";
+import React, { Suspense, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AuthGuard } from "@/components/AuthGuard";
 import { Avatar } from "@/components/Avatar";
+import { FloatingChatBubbles } from "@/components/FloatingChatBubbles";
 import { OrbitLogo } from "@/components/OrbitLogo";
+import { PinLockOverlay } from "@/components/PinLockOverlay";
 import { useOrbit } from "@/components/ThemeProvider";
+import { registerOrbitServiceWorker } from "@/lib/notifications";
 import { getDisplayName } from "@/lib/profile";
 
 const NAV_ITEMS = [
@@ -48,8 +51,13 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
   const { profile, userEmail, theme, toggleTheme } = useOrbit();
   const displayName = getDisplayName(profile, userEmail);
 
+  useEffect(() => {
+    void registerOrbitServiceWorker();
+  }, []);
+
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-page text-ink">
+      <PinLockOverlay />
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden w-[72px] shrink-0 flex-col items-center justify-between border-r border-line bg-surface py-4 md:flex">
         <div className="flex flex-col items-center gap-5">
@@ -104,14 +112,17 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-16 md:pb-0">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
         {children}
       </div>
+
+      {/* Draggable Floating Chat Head */}
+      <FloatingChatBubbles />
 
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Điều hướng di động"
-        className="porcelain-glass fixed inset-x-0 bottom-0 z-30 flex h-16 items-center justify-around border-t border-line px-2 md:hidden"
+        className="porcelain-glass fixed inset-x-0 bottom-0 z-20 flex h-[calc(4rem+env(safe-area-inset-bottom))] items-start justify-around border-t border-line px-2 pt-1.5 pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         {NAV_ITEMS.map((item) => {
           const active = pathname === item.href || pathname.startsWith(`${item.href}/`);

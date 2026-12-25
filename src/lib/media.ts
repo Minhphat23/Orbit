@@ -60,6 +60,16 @@ export async function uploadOrbitImage(
   return data.publicUrl;
 }
 
+export async function uploadMultipleChatImages(
+  userId: string,
+  files: File[]
+): Promise<string[]> {
+  const limited = files.slice(0, 6);
+  return Promise.all(
+    limited.map((file) => uploadOrbitImage(userId, "chat", file))
+  );
+}
+
 export async function uploadVoiceNote(
   userId: string,
   blob: Blob
@@ -95,4 +105,36 @@ export async function uploadVoiceNote(
   }
   const { data } = supabase.storage.from("media").getPublicUrl(path);
   return data.publicUrl;
+}
+
+export async function uploadChatFile(
+  userId: string,
+  file: File
+): Promise<{ url: string; name: string; size: number }> {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error("Tệp đính kèm tối đa 10MB.");
+  }
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  const path = `${userId}/files/${Date.now()}_${safeName}`;
+  const contentType = file.type || "application/octet-stream";
+
+  const { error } = await supabase.storage.from("media").upload(path, file, {
+    contentType,
+    cacheControl: "31536000",
+    upsert: false,
+  });
+  if (error) {
+    throw new Error(
+      `Tải tệp thất bại (${error.message}). Hãy đảm bảo đã chạy orbit_v2.sql trên Supabase.`
+    );
+  }
+  const { data } = supabase.storage.from("media").getPublicUrl(path);
+  return { url: data.publicUrl, name: file.name, size: file.size };
+}
+
+export function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
