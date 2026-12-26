@@ -7,6 +7,11 @@ on:
         description: "URL Vercel của Orbit"
         required: false
         default: "https://orbit-chat-vn.vercel.app"
+      build_aab:
+        description: "Build thêm file Release .aab (Google Play)?"
+        type: boolean
+        required: false
+        default: false
   push:
     tags:
       - "v*"
@@ -47,6 +52,23 @@ jobs:
         env:
           APP_URL: ${{ inputs.app_url }}
 
+      - name: Decode permanent Release Keystore from Secrets (if configured)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ORBIT_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ORBIT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ORBIT_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ORBIT_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > "$GITHUB_WORKSPACE/orbit-release.jks"
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+            echo "Permanent Release Keystore decoded successfully."
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release keystore secrets not set. Falling back to Debug APK."
+          fi
+
       - name: Generate Android project with Capacitor
         run: |
           rm -f capacitor.config.ts
@@ -55,23 +77,51 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions & WebRTC WebView grant
+      - name: Configure Android permissions, Release Signing & Secure Direct Reply
         run: node scripts/patch-android.mjs
 
-      - name: Build Debug APK
+      - name: Build Signed Release APK (in-place upgrades supported)
+        if: steps.keystore.outputs.has_release_key == 'true'
         working-directory: android
+        env:
+          ORBIT_KEYSTORE_PATH: ${{ github.workspace }}/orbit-release.jks
+          ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ORBIT_KEYSTORE_PASSWORD }}
+          ORBIT_KEY_ALIAS: ${{ secrets.ORBIT_KEY_ALIAS }}
+          ORBIT_KEY_PASSWORD: ${{ secrets.ORBIT_KEY_PASSWORD }}
+          ORBIT_VERSION_NAME: "4.0.${{ github.run_number }}"
         run: |
+          export ORBIT_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          if [ "${{ inputs.build_aab }}" = "true" ]; then
+            ./gradlew bundleRelease --no-daemon
+          fi
+
+      - name: Build Debug APK (fallback when release secrets are not configured)
+        if: steps.keystore.outputs.has_release_key != 'true'
+        working-directory: android
+        env:
+          ORBIT_VERSION_NAME: "4.0.${{ github.run_number }}"
+        run: |
+          export ORBIT_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Copy APK with clean filename
+      - name: Copy APK (and optional AAB) with clean filename
         run: |
           mkdir -p apk-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/Orbit.apk
+          if [ "${{ steps.keystore.outputs.has_release_key }}" = "true" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk apk-output/Orbit.apk
+            if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
+              cp android/app/build/outputs/bundle/release/app-release.aab apk-output/Orbit.aab
+            fi
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/Orbit.apk
+          fi
 
       - name: Upload Orbit.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: Orbit-Android-APK
-          path: apk-output/Orbit.apk
+          path: apk-output/
           retention-days: 30

@@ -37,14 +37,86 @@ if (fs.existsSync(rootGradlePath)) {
   }
 }
 
-// 3. Ensure Firebase Messaging dependency & google-services plugin in android/app/build.gradle
+// 3. Patch android/app/build.gradle: Firebase Messaging, EncryptedSharedPreferences, Release Signing & Auto VersionCode
 const appGradlePath = path.join(appDir, "build.gradle");
 if (fs.existsSync(appGradlePath)) {
   let appGradle = fs.readFileSync(appGradlePath, "utf8");
+
+  if (!appGradle.includes("orbitKeyProps")) {
+    const signingHeader = `def orbitKeyProps = new Properties()
+def orbitKeyPropsCandidates = [
+    rootProject.file('key.properties'),
+    new File(rootProject.projectDir.parentFile, 'key.properties'),
+    file('key.properties')
+]
+for (def candidate : orbitKeyPropsCandidates) {
+    if (candidate.exists()) {
+        candidate.withInputStream { orbitKeyProps.load(it) }
+        break
+    }
+}
+def orbitResolveStoreFile = { String rawPath ->
+    if (!rawPath) return null
+    def direct = new File(rawPath)
+    if (direct.isAbsolute()) return direct
+    def inApp = file(rawPath)
+    if (inApp.exists()) return inApp
+    def inAndroid = rootProject.file(rawPath)
+    if (inAndroid.exists()) return inAndroid
+    def inRepoRoot = new File(rootProject.projectDir.parentFile, rawPath)
+    if (inRepoRoot.exists()) return inRepoRoot
+    return inApp
+}
+def orbitStoreFileObj = orbitResolveStoreFile(System.getenv('ORBIT_KEYSTORE_PATH') ?: orbitKeyProps.getProperty('storeFile'))
+def orbitStorePassword = System.getenv('ORBIT_KEYSTORE_PASSWORD') ?: orbitKeyProps.getProperty('storePassword')
+def orbitKeyAlias = System.getenv('ORBIT_KEY_ALIAS') ?: orbitKeyProps.getProperty('keyAlias')
+def orbitKeyPassword = System.getenv('ORBIT_KEY_PASSWORD') ?: orbitKeyProps.getProperty('keyPassword')
+def orbitHasReleaseKey = orbitStoreFileObj != null && orbitStoreFileObj.exists() && orbitStorePassword && orbitKeyAlias && orbitKeyPassword
+
+android {`;
+    appGradle = appGradle.replace(/android\s*\{/, signingHeader);
+  }
+
+  appGradle = appGradle.replace(
+    /versionCode\s+\d+/,
+    "versionCode (System.getenv('ORBIT_VERSION_CODE') ? Integer.parseInt(System.getenv('ORBIT_VERSION_CODE')) : 100)"
+  );
+  appGradle = appGradle.replace(
+    /versionName\s+"[^"]*"/,
+    'versionName (System.getenv(\'ORBIT_VERSION_NAME\') ?: "4.0.0")'
+  );
+
+  if (!appGradle.includes("signingConfigs {")) {
+    appGradle = appGradle.replace(
+      /buildTypes\s*\{\s*release\s*\{/,
+      `signingConfigs {
+        release {
+            if (orbitHasReleaseKey) {
+                storeFile orbitStoreFileObj
+                storePassword orbitStorePassword
+                keyAlias orbitKeyAlias
+                keyPassword orbitKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (orbitHasReleaseKey) {
+                signingConfig signingConfigs.release
+            }`
+    );
+  }
+
   if (!appGradle.includes("com.google.firebase:firebase-messaging")) {
     appGradle = appGradle.replace(
       /dependencies\s*\{/,
       "dependencies {\n    implementation 'com.google.firebase:firebase-messaging:24.1.0'"
+    );
+  }
+  if (!appGradle.includes("androidx.security:security-crypto")) {
+    appGradle = appGradle.replace(
+      /dependencies\s*\{/,
+      "dependencies {\n    implementation 'androidx.security:security-crypto:1.1.0-alpha06'"
     );
   }
   if (!appGradle.includes("com.google.gms.google-services")) {
@@ -1030,16 +1102,120 @@ fs.writeFileSync(
   "utf8"
 );
 
-// 7b. OrbitDirectReplyReceiver.java — Inline Direct Reply right from Android Notification Shade!
+// 7a. OrbitSecureAuthStore.java — Android Keystore-backed EncryptedSharedPreferences for Supabase JWT + Refresh Token
+const secureAuthStoreJava = `package app.orbit.messenger;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import androidx.security.crypto.EncryptedSharedPreferences;
+import androidx.security.crypto.MasterKey;
+
+public final class OrbitSecureAuthStore {
+    private static final String SECURE_PREFS_NAME = "orbit_secure_auth";
+    private static final String FALLBACK_PREFS_NAME = "orbit_secure_auth_fallback";
+
+    public static final String KEY_SB_URL = "sb_url";
+    public static final String KEY_SB_ANON = "sb_anon";
+    public static final String KEY_SB_JWT = "sb_jwt";
+    public static final String KEY_SB_REFRESH = "sb_refresh";
+    public static final String KEY_SB_EXPIRES_AT = "sb_expires_at";
+    public static final String KEY_SB_UID = "sb_uid";
+    public static final String KEY_SB_NAME = "sb_name";
+
+    private OrbitSecureAuthStore() {}
+
+    public static SharedPreferences getPrefs(Context context) {
+        Context appCtx = context.getApplicationContext();
+        try {
+            MasterKey masterKey = new MasterKey.Builder(appCtx)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build();
+            return EncryptedSharedPreferences.create(
+                    appCtx,
+                    SECURE_PREFS_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            );
+        } catch (Exception firstError) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    appCtx.deleteSharedPreferences(SECURE_PREFS_NAME);
+                } else {
+                    appCtx.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply();
+                }
+                MasterKey masterKey = new MasterKey.Builder(appCtx)
+                        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                        .build();
+                return EncryptedSharedPreferences.create(
+                        appCtx,
+                        SECURE_PREFS_NAME,
+                        masterKey,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                );
+            } catch (Exception ignored) {
+                return appCtx.getSharedPreferences(FALLBACK_PREFS_NAME, Context.MODE_PRIVATE);
+            }
+        }
+    }
+
+    public static void saveSession(
+            Context context,
+            String sbUrl,
+            String sbAnon,
+            String sbJwt,
+            String sbRefresh,
+            long expiresAtSec,
+            String uid,
+            String senderName
+    ) {
+        SharedPreferences prefs = getPrefs(context);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (sbUrl != null && !sbUrl.isEmpty()) editor.putString(KEY_SB_URL, sbUrl);
+        if (sbAnon != null && !sbAnon.isEmpty()) editor.putString(KEY_SB_ANON, sbAnon);
+        if (sbJwt != null && !sbJwt.isEmpty()) editor.putString(KEY_SB_JWT, sbJwt);
+        if (sbRefresh != null && !sbRefresh.isEmpty()) editor.putString(KEY_SB_REFRESH, sbRefresh);
+        if (expiresAtSec > 0) editor.putLong(KEY_SB_EXPIRES_AT, expiresAtSec);
+        if (uid != null && !uid.isEmpty()) editor.putString(KEY_SB_UID, uid);
+        if (senderName != null && !senderName.isEmpty()) editor.putString(KEY_SB_NAME, senderName);
+        editor.apply();
+    }
+
+    public static void clearSession(Context context) {
+        getPrefs(context).edit().clear().apply();
+    }
+}
+`;
+fs.writeFileSync(
+  path.join(javaPkgDir, "OrbitSecureAuthStore.java"),
+  secureAuthStoreJava,
+  "utf8"
+);
+
+// 7b. OrbitDirectReplyReceiver.java — Inline Direct Reply with Secure Auto-Refresh Token + Retry + Expired Fallback Notification!
 const directReplyJava = `package app.orbit.messenger;
 
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
+import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.app.RemoteInput;
+import androidx.core.content.ContextCompat;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -1048,6 +1224,7 @@ import org.json.JSONObject;
 
 public class OrbitDirectReplyReceiver extends BroadcastReceiver {
     public static final String KEY_TEXT_REPLY = "orbit_key_text_reply";
+    private static final Object REFRESH_LOCK = new Object();
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -1065,55 +1242,269 @@ public class OrbitDirectReplyReceiver extends BroadcastReceiver {
             return;
         }
 
-        SharedPreferences prefs = context.getSharedPreferences(
-                OrbitFirebaseMessagingService.PREFS_NAME, Context.MODE_PRIVATE
-        );
-        final String sbUrl = prefs.getString("sb_url", "");
-        final String sbAnon = prefs.getString("sb_anon", "");
-        final String sbJwt = prefs.getString("sb_jwt", "");
-        final String uid = prefs.getString("sb_uid", "");
-        final String senderName = prefs.getString("sb_name", "Orbit");
-
-        if (sbUrl.isEmpty() || sbAnon.isEmpty() || sbJwt.isEmpty() || uid.isEmpty()) {
-            NotificationManagerCompat.from(context).cancel(notifId);
-            return;
-        }
-
+        final Context appCtx = context.getApplicationContext();
         final PendingResult pendingResult = goAsync();
+
         new Thread(() -> {
-            HttpURLConnection conn = null;
             try {
-                URL endpoint = new URL(sbUrl.replaceAll("/$", "") + "/rest/v1/messages");
-                conn = (HttpURLConnection) endpoint.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(6000);
-                conn.setDoOutput(true);
-                conn.setRequestProperty("apikey", sbAnon);
-                conn.setRequestProperty("Authorization", "Bearer " + sbJwt);
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Prefer", "return=minimal");
+                SharedPreferences prefs = OrbitSecureAuthStore.getPrefs(appCtx);
+                String sbUrl = prefs.getString(OrbitSecureAuthStore.KEY_SB_URL, "");
+                String sbAnon = prefs.getString(OrbitSecureAuthStore.KEY_SB_ANON, "");
+                String sbJwt = prefs.getString(OrbitSecureAuthStore.KEY_SB_JWT, "");
+                String sbRefresh = prefs.getString(OrbitSecureAuthStore.KEY_SB_REFRESH, "");
+                long expiresAt = prefs.getLong(OrbitSecureAuthStore.KEY_SB_EXPIRES_AT, 0L);
+                String uid = prefs.getString(OrbitSecureAuthStore.KEY_SB_UID, "");
+                String senderName = prefs.getString(OrbitSecureAuthStore.KEY_SB_NAME, "Orbit");
 
-                JSONObject payload = new JSONObject();
-                payload.put("conversation_id", convId);
-                payload.put("sender_id", uid);
-                payload.put("sender_name", senderName);
-                payload.put("content", replyText);
-                payload.put("image_url", "");
-                payload.put("audio_url", "");
-
-                byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(bytes);
+                if (sbUrl.isEmpty() || sbAnon.isEmpty() || uid.isEmpty()) {
+                    showSessionExpiredNotification(appCtx, convId, notifId);
+                    return;
                 }
-                conn.getResponseCode();
+
+                long nowSec = System.currentTimeMillis() / 1000L;
+                boolean refreshed = false;
+
+                // Proactive refresh if access_token is missing or expiring within 60 seconds
+                if (sbJwt.isEmpty() || (expiresAt > 0L && nowSec >= (expiresAt - 60L))) {
+                    String freshJwt = refreshAccessTokenLocked(appCtx, sbUrl, sbAnon, sbJwt, sbRefresh);
+                    if (freshJwt == null) {
+                        showSessionExpiredNotification(appCtx, convId, notifId);
+                        return;
+                    }
+                    sbJwt = freshJwt;
+                    refreshed = true;
+                }
+
+                int code = postMessageToSupabase(sbUrl, sbAnon, sbJwt, convId, uid, senderName, replyText);
+
+                // Reactive refresh & single retry on 401/403 (token expired or clock skew)
+                if ((code == 401 || code == 403) && !refreshed) {
+                    String latestRefresh = OrbitSecureAuthStore.getPrefs(appCtx)
+                            .getString(OrbitSecureAuthStore.KEY_SB_REFRESH, sbRefresh);
+                    String freshJwt = refreshAccessTokenLocked(appCtx, sbUrl, sbAnon, sbJwt, latestRefresh);
+                    if (freshJwt == null) {
+                        showSessionExpiredNotification(appCtx, convId, notifId);
+                        return;
+                    }
+                    code = postMessageToSupabase(sbUrl, sbAnon, freshJwt, convId, uid, senderName, replyText);
+                }
+
+                if (code >= 200 && code < 300) {
+                    NotificationManagerCompat.from(appCtx).cancel(notifId);
+                } else if (code == 401 || code == 403) {
+                    showSessionExpiredNotification(appCtx, convId, notifId);
+                } else {
+                    showRetryNetworkNotification(appCtx, convId, notifId);
+                }
             } catch (Exception ignored) {
+                showRetryNetworkNotification(appCtx, convId, notifId);
             } finally {
-                if (conn != null) conn.disconnect();
-                NotificationManagerCompat.from(context).cancel(notifId);
                 pendingResult.finish();
             }
         }).start();
+    }
+
+    private int postMessageToSupabase(
+            String sbUrl,
+            String sbAnon,
+            String sbJwt,
+            String convId,
+            String uid,
+            String senderName,
+            String replyText
+    ) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL endpoint = new URL(sbUrl.replaceAll("/$", "") + "/rest/v1/messages");
+            conn = (HttpURLConnection) endpoint.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("apikey", sbAnon);
+            conn.setRequestProperty("Authorization", "Bearer " + sbJwt);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Prefer", "return=minimal");
+
+            JSONObject payload = new JSONObject();
+            payload.put("conversation_id", convId);
+            payload.put("sender_id", uid);
+            payload.put("sender_name", senderName);
+            payload.put("content", replyText);
+            payload.put("image_url", "");
+            payload.put("audio_url", "");
+
+            byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+            return conn.getResponseCode();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private String refreshAccessTokenLocked(
+            Context context,
+            String sbUrl,
+            String sbAnon,
+            String failedJwt,
+            String fallbackRefresh
+    ) {
+        synchronized (REFRESH_LOCK) {
+            SharedPreferences prefs = OrbitSecureAuthStore.getPrefs(context);
+            String currentJwt = prefs.getString(OrbitSecureAuthStore.KEY_SB_JWT, "");
+            long currentExp = prefs.getLong(OrbitSecureAuthStore.KEY_SB_EXPIRES_AT, 0L);
+            long nowSec = System.currentTimeMillis() / 1000L;
+
+            // If another concurrent reply already refreshed the token, reuse it directly
+            if (!currentJwt.isEmpty() && !currentJwt.equals(failedJwt) && currentExp > nowSec + 60L) {
+                return currentJwt;
+            }
+
+            String refreshToken = prefs.getString(OrbitSecureAuthStore.KEY_SB_REFRESH, fallbackRefresh);
+            if (refreshToken == null || refreshToken.isEmpty()) {
+                return null;
+            }
+
+            HttpURLConnection conn = null;
+            try {
+                URL endpoint = new URL(sbUrl.replaceAll("/$", "") + "/auth/v1/token?grant_type=refresh_token");
+                conn = (HttpURLConnection) endpoint.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(7000);
+                conn.setReadTimeout(7000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("apikey", sbAnon);
+                conn.setRequestProperty("Content-Type", "application/json");
+
+                JSONObject body = new JSONObject();
+                body.put("refresh_token", refreshToken);
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                }
+
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    if (status == 400 || status == 401 || status == 403) {
+                        // Refresh token revoked/expired: wipe stale tokens
+                        prefs.edit()
+                                .remove(OrbitSecureAuthStore.KEY_SB_JWT)
+                                .remove(OrbitSecureAuthStore.KEY_SB_REFRESH)
+                                .remove(OrbitSecureAuthStore.KEY_SB_EXPIRES_AT)
+                                .apply();
+                    }
+                    return null;
+                }
+
+                String rawJson = readStream(conn.getInputStream());
+                JSONObject json = new JSONObject(rawJson);
+                String newAccess = json.optString("access_token", "");
+                String newRefresh = json.optString("refresh_token", refreshToken);
+                long newExpiresAt = json.optLong("expires_at", 0L);
+                if (newExpiresAt <= 0L) {
+                    long expiresIn = json.optLong("expires_in", 3600L);
+                    newExpiresAt = nowSec + expiresIn;
+                }
+
+                if (newAccess.isEmpty()) return null;
+
+                prefs.edit()
+                        .putString(OrbitSecureAuthStore.KEY_SB_JWT, newAccess)
+                        .putString(OrbitSecureAuthStore.KEY_SB_REFRESH, newRefresh)
+                        .putLong(OrbitSecureAuthStore.KEY_SB_EXPIRES_AT, newExpiresAt)
+                        .apply();
+                return newAccess;
+            } catch (Exception ignored) {
+                return null;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+    }
+
+    private String readStream(InputStream in) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void ensureChannel(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (nm.getNotificationChannel(OrbitFirebaseMessagingService.CHANNEL_ID) == null) {
+                NotificationChannel channel = new NotificationChannel(
+                        OrbitFirebaseMessagingService.CHANNEL_ID,
+                        "Tin nhắn Orbit",
+                        NotificationManager.IMPORTANCE_HIGH
+                );
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void showSessionExpiredNotification(Context context, String convId, int notifId) {
+        postFallbackNotification(
+                context,
+                convId,
+                notifId,
+                "Phiên đăng nhập Orbit đã hết hạn",
+                "Chạm để mở lại Orbit và gửi tin nhắn của bạn."
+        );
+    }
+
+    private void showRetryNetworkNotification(Context context, String convId, int notifId) {
+        postFallbackNotification(
+                context,
+                convId,
+                notifId,
+                "Chưa gửi được trả lời nhanh",
+                "Kiểm tra mạng hoặc chạm để mở Orbit gửi lại."
+        );
+    }
+
+    private void postFallbackNotification(
+            Context context,
+            String convId,
+            int notifId,
+            String title,
+            String body
+    ) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        ensureChannel(context);
+        Intent openIntent = new Intent(context, MainActivity.class);
+        openIntent.setAction(Intent.ACTION_VIEW);
+        openIntent.putExtra("conversationId", convId);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT |
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent pi = PendingIntent.getActivity(context, notifId + 30000, openIntent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(
+                context,
+                OrbitFirebaseMessagingService.CHANNEL_ID
+        )
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setColor(Color.parseColor("#0A49B5"))
+                .setContentTitle(title)
+                .setContentText(body)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH);
+
+        NotificationManagerCompat.from(context).notify(notifId, builder.build());
     }
 }
 `;
@@ -1256,15 +1647,56 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void syncAuthSession(String sbUrl, String sbAnon, String sbJwt, String uid, String senderName) {
-            getSharedPreferences(OrbitFirebaseMessagingService.PREFS_NAME, MODE_PRIVATE)
-                    .edit()
-                    .putString("sb_url", sbUrl != null ? sbUrl : "")
-                    .putString("sb_anon", sbAnon != null ? sbAnon : "")
-                    .putString("sb_jwt", sbJwt != null ? sbJwt : "")
-                    .putString("sb_uid", uid != null ? uid : "")
-                    .putString("sb_name", senderName != null ? senderName : "Orbit")
-                    .apply();
+        public void syncAuthSessionFull(
+                String sbUrl,
+                String sbAnon,
+                String sbJwt,
+                String uid,
+                String senderName,
+                String sbRefresh,
+                String expiresAtSecStr
+        ) {
+            long expiresAtSec = 0L;
+            try {
+                if (expiresAtSecStr != null && !expiresAtSecStr.isEmpty()) {
+                    expiresAtSec = Long.parseLong(expiresAtSecStr);
+                }
+            } catch (NumberFormatException ignored) {}
+            OrbitSecureAuthStore.saveSession(
+                    MainActivity.this,
+                    sbUrl,
+                    sbAnon,
+                    sbJwt,
+                    sbRefresh,
+                    expiresAtSec,
+                    uid,
+                    senderName
+            );
+        }
+
+        @JavascriptInterface
+        public void syncAuthSession(
+                String sbUrl,
+                String sbAnon,
+                String sbJwt,
+                String uid,
+                String senderName
+        ) {
+            OrbitSecureAuthStore.saveSession(
+                    MainActivity.this,
+                    sbUrl,
+                    sbAnon,
+                    sbJwt,
+                    "",
+                    0L,
+                    uid,
+                    senderName
+            );
+        }
+
+        @JavascriptInterface
+        public void clearAuthSession() {
+            OrbitSecureAuthStore.clearSession(MainActivity.this);
         }
 
         @JavascriptInterface

@@ -133,12 +133,23 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const syncNativeSession = (
       uid: string,
       displayName: string,
-      accessToken: string
+      accessToken: string,
+      refreshToken: string,
+      expiresAt: number
     ) => {
       try {
         const native = (
           window as unknown as {
             OrbitNative?: {
+              syncAuthSessionFull?: (
+                supabaseUrl: string,
+                anonKey: string,
+                jwt: string,
+                uid: string,
+                senderName: string,
+                refreshToken: string,
+                expiresAtSec: string
+              ) => void;
               syncAuthSession?: (
                 supabaseUrl: string,
                 anonKey: string,
@@ -146,14 +157,40 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
                 uid: string,
                 senderName: string
               ) => void;
+              clearAuthSession?: () => void;
             };
           }
         ).OrbitNative;
         const url = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
         const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-        if (native?.syncAuthSession && url && anon && accessToken) {
-          native.syncAuthSession(url, anon, accessToken, uid, displayName);
+        if (url && anon && accessToken) {
+          if (native?.syncAuthSessionFull) {
+            native.syncAuthSessionFull(
+              url,
+              anon,
+              accessToken,
+              uid,
+              displayName,
+              refreshToken || "",
+              String(expiresAt || 0)
+            );
+          } else if (native?.syncAuthSession) {
+            native.syncAuthSession(url, anon, accessToken, uid, displayName);
+          }
         }
+      } catch {
+        // ignore outside Android APK
+      }
+    };
+
+    const clearNativeSession = () => {
+      try {
+        const native = (
+          window as unknown as {
+            OrbitNative?: { clearAuthSession?: () => void };
+          }
+        ).OrbitNative;
+        native?.clearAuthSession?.();
       } catch {
         // ignore outside Android APK
       }
@@ -163,13 +200,15 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       uid: string,
       email: string | null,
       provider: "google" | "email",
-      accessToken: string
+      accessToken: string,
+      refreshToken: string,
+      expiresAt: number
     ) => {
       const prof = await getMyProfile(uid);
       if (!active) return;
       setProfile(prof);
       const shownName = getDisplayName(prof, email);
-      syncNativeSession(uid, shownName, accessToken);
+      syncNativeSession(uid, shownName, accessToken, refreshToken, expiresAt);
       if (email) {
         saveRecentAccount({
           id: uid,
@@ -194,10 +233,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
           user.id,
           user.email ?? null,
           provider,
-          session?.access_token ?? ""
+          session?.access_token ?? "",
+          session?.refresh_token ?? "",
+          session?.expires_at ?? 0
         );
       } else {
         setProfile(null);
+        clearNativeSession();
       }
     });
 
