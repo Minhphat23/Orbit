@@ -15,7 +15,10 @@ const javaPkgDir = path.join(
 
 // 1. Copy google-services.json into android/app/
 if (fs.existsSync("google-services.json")) {
-  fs.copyFileSync("google-services.json", path.join(appDir, "google-services.json"));
+  fs.copyFileSync(
+    "google-services.json",
+    path.join(appDir, "google-services.json")
+  );
   console.log("Copied google-services.json to android/app/");
 } else {
   console.warn("Warning: google-services.json not found at repo root.");
@@ -50,7 +53,7 @@ if (fs.existsSync(appGradlePath)) {
   fs.writeFileSync(appGradlePath, appGradle, "utf8");
 }
 
-// 4. Patch AndroidManifest.xml (Permissions + BubbleChatActivity + OrbitFirebaseMessagingService)
+// 4. Patch AndroidManifest.xml (Permissions + SYSTEM_ALERT_WINDOW + BubbleOverlayService + BubbleChatActivity + FCM Service)
 const manifestPath = path.join(appDir, "src", "main", "AndroidManifest.xml");
 let xml = fs.readFileSync(manifestPath, "utf8");
 
@@ -62,6 +65,7 @@ const perms = [
   "android.permission.VIBRATE",
   "android.permission.ACCESS_FINE_LOCATION",
   "android.permission.ACCESS_COARSE_LOCATION",
+  "android.permission.SYSTEM_ALERT_WINDOW",
 ];
 
 for (const p of perms) {
@@ -73,14 +77,18 @@ for (const p of perms) {
   }
 }
 
-if (!xml.includes("app.orbit.messenger.BubbleChatActivity")) {
-  const bubbleAndFcmXml = `
+if (!xml.includes("app.orbit.messenger.OrbitBubbleOverlayService")) {
+  const extraComponents = `
         <activity
             android:name="app.orbit.messenger.BubbleChatActivity"
             android:theme="@style/AppTheme.NoActionBar"
             android:allowEmbedded="true"
             android:resizeableActivity="true"
             android:documentLaunchMode="always"
+            android:exported="false" />
+
+        <service
+            android:name="app.orbit.messenger.OrbitBubbleOverlayService"
             android:exported="false" />
 
         <service
@@ -91,13 +99,13 @@ if (!xml.includes("app.orbit.messenger.BubbleChatActivity")) {
             </intent-filter>
         </service>
     </application>`;
-  xml = xml.replace("</application>", bubbleAndFcmXml);
+  xml = xml.replace("</application>", extraComponents);
 }
 fs.writeFileSync(manifestPath, xml, "utf8");
 
 fs.mkdirSync(javaPkgDir, { recursive: true });
 
-// 5. BubbleChatActivity.java — Floating Android 11+ Bubble WebView (shares login cookies!)
+// 5. BubbleChatActivity.java — Floating Bubble WebView Activity
 const bubbleActivityJava = `package app.orbit.messenger;
 
 import android.annotation.SuppressLint;
@@ -139,7 +147,7 @@ public class BubbleChatActivity extends AppCompatActivity {
         });
 
         String convId = getIntent().getStringExtra("conversationId");
-        String url = (convId != null && !convId.isEmpty())
+        String url = (convId != null && !convId.isEmpty() && !convId.equals("test"))
                 ? BASE_URL + "/chat?c=" + convId
                 : BASE_URL + "/chat";
         webView.loadUrl(url);
@@ -152,7 +160,234 @@ fs.writeFileSync(
   "utf8"
 );
 
-// 6. OrbitFirebaseMessagingService.java — Background FCM Push + Android 11+ Bubbles API
+// 6. OrbitBubbleOverlayService.java — True Messenger-style Chat Head floating OVER TikTok/Facebook/Home!
+const overlayServiceJava = `package app.orbit.messenger;
+
+import android.app.Service;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.annotation.Nullable;
+
+public class OrbitBubbleOverlayService extends Service {
+    private WindowManager windowManager;
+    private View bubbleRoot;
+    private WindowManager.LayoutParams params;
+    private TextView avatarText;
+    private TextView previewText;
+    private String currentConvId = "";
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable hidePreviewRunnable = () -> {
+        if (previewText != null) previewText.setVisibility(View.GONE);
+    };
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        String convId = intent != null ? intent.getStringExtra("conversationId") : "";
+        String senderName = intent != null ? intent.getStringExtra("senderName") : "Orbit";
+        String body = intent != null ? intent.getStringExtra("body") : "Tin nhắn mới";
+        if (senderName == null || senderName.trim().isEmpty()) senderName = "Orbit";
+        if (body == null || body.trim().isEmpty()) body = "Tin nhắn mới";
+        currentConvId = convId != null ? convId : "";
+
+        final String letter = senderName.trim().substring(0, 1).toUpperCase();
+        final String previewLine = senderName + ": " + body;
+
+        handler.post(() -> {
+            ensureBubbleView();
+            if (avatarText != null) avatarText.setText(letter);
+            if (previewText != null) {
+                previewText.setText(previewLine);
+                previewText.setVisibility(View.VISIBLE);
+                handler.removeCallbacks(hidePreviewRunnable);
+                handler.postDelayed(hidePreviewRunnable, 4500);
+            }
+        });
+
+        return START_NOT_STICKY;
+    }
+
+    private void ensureBubbleView() {
+        if (bubbleRoot != null) return;
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        if (windowManager == null) return;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.HORIZONTAL);
+        container.setGravity(Gravity.CENTER_VERTICAL);
+
+        // Message preview pill (Porcelain white + Cobalt border)
+        previewText = new TextView(this);
+        previewText.setTextColor(Color.parseColor("#162B49"));
+        previewText.setTextSize(13f);
+        previewText.setMaxLines(2);
+        previewText.setEllipsize(TextUtils.TruncateAt.END);
+        previewText.setMaxWidth(dp(190));
+        previewText.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(Color.parseColor("#FFFFFF"));
+        pillBg.setCornerRadius(dp(18));
+        pillBg.setStroke(dp(1), Color.parseColor("#E2E8F0"));
+        previewText.setBackground(pillBg);
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        pillLp.setMargins(0, 0, dp(8), 0);
+        container.addView(previewText, pillLp);
+
+        // Circular Cobalt Chat Head + Close badge
+        FrameLayout headWrap = new FrameLayout(this);
+
+        avatarText = new TextView(this);
+        avatarText.setText("O");
+        avatarText.setTextColor(Color.WHITE);
+        avatarText.setTextSize(22f);
+        avatarText.setTypeface(Typeface.DEFAULT_BOLD);
+        avatarText.setGravity(Gravity.CENTER);
+        GradientDrawable circleBg = new GradientDrawable();
+        circleBg.setShape(GradientDrawable.OVAL);
+        circleBg.setColor(Color.parseColor("#0A49B5"));
+        circleBg.setStroke(dp(2), Color.WHITE);
+        avatarText.setBackground(circleBg);
+        avatarText.setElevation(dp(6));
+        FrameLayout.LayoutParams circleLp = new FrameLayout.LayoutParams(dp(58), dp(58));
+        circleLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        headWrap.addView(avatarText, circleLp);
+
+        TextView closeBtn = new TextView(this);
+        closeBtn.setText("✕");
+        closeBtn.setTextColor(Color.WHITE);
+        closeBtn.setTextSize(10f);
+        closeBtn.setGravity(Gravity.CENTER);
+        GradientDrawable closeBg = new GradientDrawable();
+        closeBg.setShape(GradientDrawable.OVAL);
+        closeBg.setColor(Color.parseColor("#162B49"));
+        closeBtn.setBackground(closeBg);
+        FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        closeLp.gravity = Gravity.TOP | Gravity.END;
+        headWrap.addView(closeBtn, closeLp);
+
+        closeBtn.setOnClickListener(v -> stopSelf());
+
+        container.addView(headWrap);
+
+        int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+
+        params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+        );
+        params.gravity = Gravity.TOP | Gravity.END;
+        params.x = dp(10);
+        params.y = dp(130);
+
+        // Drag anywhere + Tap to open conversation immediately
+        avatarText.setOnTouchListener(new View.OnTouchListener() {
+            private int initX, initY;
+            private float touchX, touchY;
+            private boolean moved;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        initX = params.x;
+                        initY = params.y;
+                        touchX = event.getRawX();
+                        touchY = event.getRawY();
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int dx = Math.round(touchX - event.getRawX());
+                        int dy = Math.round(event.getRawY() - touchY);
+                        if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
+                        params.x = Math.max(0, initX + dx);
+                        params.y = Math.max(dp(40), initY + dy);
+                        if (bubbleRoot != null && windowManager != null) {
+                            windowManager.updateViewLayout(bubbleRoot, params);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (!moved) {
+                            openChatFromBubble();
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        previewText.setOnClickListener(v -> openChatFromBubble());
+
+        bubbleRoot = container;
+        windowManager.addView(bubbleRoot, params);
+    }
+
+    private void openChatFromBubble() {
+        Intent open = new Intent(this, MainActivity.class);
+        open.setAction(Intent.ACTION_VIEW);
+        open.putExtra("conversationId", currentConvId);
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(open);
+        stopSelf();
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        handler.removeCallbacks(hidePreviewRunnable);
+        if (bubbleRoot != null && windowManager != null) {
+            try {
+                windowManager.removeView(bubbleRoot);
+            } catch (Exception ignored) {}
+            bubbleRoot = null;
+        }
+    }
+}
+`;
+fs.writeFileSync(
+  path.join(javaPkgDir, "OrbitBubbleOverlayService.java"),
+  overlayServiceJava,
+  "utf8"
+);
+
+// 7. OrbitFirebaseMessagingService.java — Wakes up even when app is killed, shows Notification + Pops Chat Head immediately!
 const fcmServiceJava = `package app.orbit.messenger;
 
 import android.Manifest;
@@ -167,6 +402,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.os.Build;
+import android.provider.Settings;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -211,6 +447,17 @@ public class OrbitFirebaseMessagingService extends FirebaseMessagingService {
         if (body == null || body.isEmpty()) body = "Bạn có tin nhắn mới";
 
         showBubbleNotification(convId, title, senderName, body);
+
+        // Immediately pop Messenger-style floating Chat Head OVER other apps if overlay permission is enabled!
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)) {
+            try {
+                Intent bubbleSvc = new Intent(this, OrbitBubbleOverlayService.class);
+                bubbleSvc.putExtra("conversationId", convId);
+                bubbleSvc.putExtra("senderName", senderName);
+                bubbleSvc.putExtra("body", body);
+                startService(bubbleSvc);
+            } catch (Exception ignored) {}
+        }
     }
 
     private void ensureChannel() {
@@ -278,11 +525,10 @@ public class OrbitFirebaseMessagingService extends FirebaseMessagingService {
                 .setImportant(true)
                 .build();
 
-        // Main app tap intent
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setAction(Intent.ACTION_VIEW);
         openIntent.putExtra("conversationId", convId);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_SINGLE_TOP);
 
         int immutableFlags = PendingIntent.FLAG_UPDATE_CURRENT |
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
@@ -290,7 +536,6 @@ public class OrbitFirebaseMessagingService extends FirebaseMessagingService {
                 this, notifId, openIntent, immutableFlags
         );
 
-        // Push dynamic long-lived shortcut (required by Android 11+ Bubbles API)
         ShortcutInfoCompat shortcut = new ShortcutInfoCompat.Builder(this, shortcutId)
                 .setShortLabel(title)
                 .setLongLived(true)
@@ -300,7 +545,6 @@ public class OrbitFirebaseMessagingService extends FirebaseMessagingService {
                 .build();
         ShortcutManagerCompat.pushDynamicShortcut(this, shortcut);
 
-        // Floating Bubble intent (Android 12+ requires FLAG_MUTABLE for Bubble PendingIntent)
         Intent bubbleIntent = new Intent(this, BubbleChatActivity.class);
         bubbleIntent.putExtra("conversationId", convId);
         int mutableFlags = PendingIntent.FLAG_UPDATE_CURRENT |
@@ -343,14 +587,16 @@ fs.writeFileSync(
   "utf8"
 );
 
-// 7. MainActivity.java — Runtime permissions + WebRTC grant + FCM Token JS Bridge
+// 8. MainActivity.java — Early JS Bridge (onCreate) + Runtime Permissions + Overlay Settings + FCM Token Sync
 const mainActivityJava = `package app.orbit.messenger;
 
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import androidx.core.app.ActivityCompat;
@@ -371,13 +617,8 @@ public class MainActivity extends BridgeActivity {
         cachedFcmToken = getSharedPreferences(
                 OrbitFirebaseMessagingService.PREFS_NAME, MODE_PRIVATE
         ).getString(OrbitFirebaseMessagingService.KEY_FCM_TOKEN, "");
-        requestOrbitPermissions();
-        fetchFcmToken();
-    }
 
-    @Override
-    public void onStart() {
-        super.onStart();
+        // Register JS interface early in onCreate so WebView always sees window.OrbitNative!
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().addJavascriptInterface(new OrbitNativeBridge(), "OrbitNative");
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
@@ -386,15 +627,24 @@ public class MainActivity extends BridgeActivity {
                     runOnUiThread(() -> request.grant(request.getResources()));
                 }
             });
-            injectFcmTokenToWeb(cachedFcmToken);
         }
+
+        requestOrbitPermissions();
+        fetchFcmToken();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        injectFcmTokenToWeb(cachedFcmToken);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         String convId = intent != null ? intent.getStringExtra("conversationId") : null;
-        if (convId != null && !convId.isEmpty() && this.bridge != null && this.bridge.getWebView() != null) {
+        if (convId != null && !convId.isEmpty() && !convId.equals("test")
+                && this.bridge != null && this.bridge.getWebView() != null) {
             String safeId = convId.replaceAll("[^a-zA-Z0-9_-]", "");
             runOnUiThread(() ->
                     this.bridge.getWebView().loadUrl("https://orbit-chat-vn.vercel.app/chat?c=" + safeId)
@@ -451,6 +701,24 @@ public class MainActivity extends BridgeActivity {
         public String getFcmToken() {
             return cachedFcmToken != null ? cachedFcmToken : "";
         }
+
+        @JavascriptInterface
+        public boolean canDrawOverlays() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+            return Settings.canDrawOverlays(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void openOverlaySettings() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+            }
+        }
     }
 }
 `;
@@ -461,5 +729,5 @@ fs.writeFileSync(
 );
 
 console.log(
-  "Patched AndroidManifest, Gradle, MainActivity, BubbleChatActivity & OrbitFirebaseMessagingService successfully."
+  "Patched AndroidManifest, Gradle, MainActivity, BubbleChatActivity, OrbitBubbleOverlayService & OrbitFirebaseMessagingService successfully."
 );

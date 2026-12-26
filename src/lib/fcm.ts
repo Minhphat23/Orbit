@@ -6,7 +6,41 @@ declare global {
     __ORBIT_FCM_TOKEN__?: string;
     OrbitNative?: {
       getFcmToken?: () => string;
+      canDrawOverlays?: () => boolean;
+      openOverlaySettings?: () => void;
     };
+  }
+}
+
+export function isAndroidNativeApp(): boolean {
+  if (typeof window === "undefined") return false;
+  return Boolean(window.OrbitNative);
+}
+
+export function getNativeFcmToken(): string {
+  if (typeof window === "undefined") return "";
+  return (
+    window.OrbitNative?.getFcmToken?.() ||
+    window.__ORBIT_FCM_TOKEN__ ||
+    ""
+  ).trim();
+}
+
+export function canDrawNativeBubbles(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(window.OrbitNative?.canDrawOverlays?.());
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeOverlaySettings(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.OrbitNative?.openOverlaySettings?.();
+  } catch {
+    // ignore outside Android APK
   }
 }
 
@@ -14,10 +48,10 @@ export async function saveDevicePushToken(
   userId: string,
   token: string,
   platform: "android" | "ios" | "web" = "android"
-): Promise<void> {
+): Promise<boolean> {
   const clean = token.trim();
-  if (!userId || clean.length < 12) return;
-  await supabase.from("push_tokens").upsert(
+  if (!userId || clean.length < 12) return false;
+  const { error } = await supabase.from("push_tokens").upsert(
     {
       user_id: userId,
       token: clean,
@@ -26,46 +60,43 @@ export async function saveDevicePushToken(
     },
     { onConflict: "user_id,token" }
   );
+  return !error;
 }
 
 /**
- * Listens for native Android FCM token injected by MainActivity.java and persists it to Supabase.
+ * Persistently watches for the native Android FCM token and syncs it to Supabase `push_tokens`.
  */
 export function attachNativeFcmBridge(userId: string): () => void {
   if (typeof window === "undefined" || !userId) return () => {};
+  let savedToken = "";
 
-  const trySave = (token?: string | null) => {
-    if (token && token.trim().length >= 12) {
-      void saveDevicePushToken(userId, token.trim(), "android");
+  const trySync = () => {
+    const token = getNativeFcmToken();
+    if (token && token.length >= 12 && token !== savedToken) {
+      savedToken = token;
+      void saveDevicePushToken(userId, token, "android");
     }
   };
 
-  // Immediate check (in case MainActivity already injected token before React mounted)
-  trySave(window.__ORBIT_FCM_TOKEN__);
-  trySave(window.OrbitNative?.getFcmToken?.());
+  trySync();
 
   const onTokenEvent = (ev: Event) => {
     const custom = ev as CustomEvent<string>;
-    trySave(custom.detail || window.__ORBIT_FCM_TOKEN__);
+    if (custom.detail) {
+      window.__ORBIT_FCM_TOKEN__ = custom.detail;
+    }
+    trySync();
   };
 
   window.addEventListener("orbit-fcm-token", onTokenEvent);
-
-  // Delayed check for async FirebaseMessaging.getToken()
-  const timer = setTimeout(() => {
-    trySave(window.__ORBIT_FCM_TOKEN__);
-    trySave(window.OrbitNative?.getFcmToken?.());
-  }, 3000);
+  const pollId = setInterval(trySync, 3500);
 
   return () => {
     window.removeEventListener("orbit-fcm-token", onTokenEvent);
-    clearTimeout(timer);
+    clearInterval(pollId);
   };
 }
 
-/**
- * Fire-and-forget push notification trigger via Vercel FCM HTTP v1 API.
- */
 export function triggerConversationPush(params: {
   conversationId: string;
   title: string;
