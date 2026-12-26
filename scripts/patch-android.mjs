@@ -528,7 +528,7 @@ public class OrbitFirebaseMessagingService extends FirebaseMessagingService {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setAction(Intent.ACTION_VIEW);
         openIntent.putExtra("conversationId", convId);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_SINGLE_TOP);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 
         int immutableFlags = PendingIntent.FLAG_UPDATE_CURRENT |
                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
