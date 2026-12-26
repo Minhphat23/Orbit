@@ -15,7 +15,7 @@ export function getDisplayName(
 export async function getMyProfile(userId: string): Promise<Profile | null> {
   const { data, error } = await supabase
     .from("profiles")
-    .select("user_id, username, avatar_url, updated_at")
+    .select("*")
     .eq("user_id", userId)
     .maybeSingle();
 
@@ -23,28 +23,83 @@ export async function getMyProfile(userId: string): Promise<Profile | null> {
     console.warn("getMyProfile error:", error.message);
     return null;
   }
-  return (data as Profile | null) ?? null;
+  if (!data) return null;
+  const row = data as Profile;
+  return {
+    user_id: row.user_id,
+    username: row.username ?? "",
+    avatar_url: row.avatar_url ?? "",
+    show_online: row.show_online ?? true,
+    last_seen_at: row.last_seen_at ?? null,
+    updated_at: row.updated_at,
+  };
 }
 
 export async function saveMyProfile(
   userId: string,
-  updates: { username?: string; avatar_url?: string | null }
+  updates: {
+    username?: string;
+    avatar_url?: string | null;
+    show_online?: boolean;
+  }
 ): Promise<Profile> {
-  const payload = {
+  const basePayload: Record<string, unknown> = {
     user_id: userId,
-    username: updates.username?.trim() ?? "",
-    avatar_url: updates.avatar_url?.trim() ?? "",
     updated_at: new Date().toISOString(),
   };
+  if (updates.username !== undefined) {
+    basePayload.username = updates.username.trim();
+  }
+  if (updates.avatar_url !== undefined) {
+    basePayload.avatar_url = updates.avatar_url?.trim() ?? "";
+  }
+  if (updates.show_online !== undefined) {
+    basePayload.show_online = updates.show_online;
+  }
 
-  const { data, error } = await supabase
+  let res = await supabase
     .from("profiles")
-    .upsert(payload, { onConflict: "user_id" })
-    .select("user_id, username, avatar_url, updated_at")
+    .upsert(basePayload, { onConflict: "user_id" })
+    .select("*")
     .single();
 
-  if (error) {
-    throw new Error(`Không thể lưu hồ sơ: ${error.message}`);
+  if (res.error && res.error.message.includes("show_online")) {
+    const fallback = { ...basePayload };
+    delete fallback.show_online;
+    res = await supabase
+      .from("profiles")
+      .upsert(fallback, { onConflict: "user_id" })
+      .select("*")
+      .single();
   }
-  return data as Profile;
+
+  if (res.error || !res.data) {
+    throw new Error(`Không thể lưu hồ sơ: ${res.error?.message || "Lỗi"}`);
+  }
+  const row = res.data as Profile;
+  return {
+    user_id: row.user_id,
+    username: row.username ?? "",
+    avatar_url: row.avatar_url ?? "",
+    show_online: row.show_online ?? updates.show_online ?? true,
+    last_seen_at: row.last_seen_at ?? null,
+    updated_at: row.updated_at,
+  };
+}
+
+export async function pingMyOnlinePresence(userId: string): Promise<void> {
+  await supabase
+    .from("profiles")
+    .update({ last_seen_at: new Date().toISOString() })
+    .eq("user_id", userId);
+}
+
+export function isUserCurrentlyOnline(
+  showOnline?: boolean | null,
+  lastSeenAt?: string | null
+): boolean {
+  if (showOnline === false) return false;
+  if (!lastSeenAt) return true;
+  const diffMs = Date.now() - new Date(lastSeenAt).getTime();
+  return diffMs < 3 * 60 * 1000;
 }

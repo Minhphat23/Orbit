@@ -27,6 +27,13 @@ import {
   inviteUserToConversation,
   listMyFriendships,
 } from "@/lib/friends";
+import {
+  readChatFolders,
+  toggleConversationInFolder,
+  type ChatFolder,
+} from "@/lib/chatFolders";
+import { isConversationLocked, setConversationLocked } from "@/lib/chatLock";
+import { hasPinEnabled } from "@/lib/pinLock";
 import { formatFileSize, uploadOrbitImage } from "@/lib/media";
 import type {
   Conversation,
@@ -118,6 +125,10 @@ export function ChatInfoPanel({
   const [pinnedOverride, setPinnedOverride] = useState<boolean | null>(null);
   const [archivedOverride, setArchivedOverride] = useState<boolean | null>(null);
   const [hiddenOverride, setHiddenOverride] = useState<boolean | null>(null);
+  const [locked, setLocked] = useState(() =>
+    isConversationLocked(conversation.id)
+  );
+  const [folders, setFolders] = useState<ChatFolder[]>(() => readChatFolders());
 
   const isPinned = pinnedOverride ?? isConversationPinned(conversation, userId);
   const isArchived =
@@ -920,6 +931,65 @@ export function ChatInfoPanel({
           >
             {isHidden ? "👁️ Hiện lại cuộc trò chuyện" : "🙈 Ẩn cuộc trò chuyện"}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!locked && !hasPinEnabled()) {
+                setStatus(
+                  "Hãy vào Cài đặt → Đặt mã PIN 4 số trước khi khóa riêng đoạn chat này."
+                );
+                return;
+              }
+              const next = !locked;
+              setConversationLocked(conversation.id, next);
+              setLocked(next);
+              onUpdated();
+              setStatus(
+                next
+                  ? "Đã khóa riêng đoạn chat này bằng mã PIN."
+                  : "Đã bỏ khóa PIN đoạn chat."
+              );
+            }}
+            className="w-full rounded-xl border border-line bg-page px-3 py-2 text-left text-xs font-medium text-ink transition hover:border-cobalt/40"
+          >
+            {locked ? "🔓 Bỏ khóa PIN đoạn chat" : "🔒 Khóa đoạn chat bằng PIN"}
+          </button>
+
+          {folders.length > 0 && (
+            <div className="rounded-xl border border-line bg-page p-2.5">
+              <p className="mb-1.5 text-[11px] font-semibold text-muted">
+                📁 Thêm vào thư mục chat
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {folders.map((fld) => {
+                  const active = fld.conversationIds.includes(conversation.id);
+                  return (
+                    <button
+                      key={fld.id}
+                      type="button"
+                      onClick={() => {
+                        const updated = toggleConversationInFolder(
+                          fld.id,
+                          conversation.id
+                        );
+                        setFolders(updated);
+                        onUpdated();
+                      }}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                        active
+                          ? "bg-cobalt text-white"
+                          : "border border-line bg-surface text-muted hover:text-ink"
+                      }`}
+                    >
+                      {active ? "✓ " : ""}
+                      {fld.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {otherMember && (
             <button
               type="button"

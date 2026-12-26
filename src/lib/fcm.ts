@@ -8,6 +8,12 @@ declare global {
       getFcmToken?: () => string;
       canDrawOverlays?: () => boolean;
       openOverlaySettings?: () => void;
+      showTestBubble?: (
+        convId: string,
+        senderName: string,
+        body: string,
+        avatarUrl: string
+      ) => void;
     };
   }
 }
@@ -41,6 +47,24 @@ export function openNativeOverlaySettings(): void {
     window.OrbitNative?.openOverlaySettings?.();
   } catch {
     // ignore outside Android APK
+  }
+}
+
+export function showNativeTestBubble(
+  convId: string,
+  senderName: string,
+  body: string,
+  avatarUrl = ""
+): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (window.OrbitNative?.showTestBubble) {
+      window.OrbitNative.showTestBubble(convId, senderName, body, avatarUrl);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
   }
 }
 
@@ -102,6 +126,7 @@ export function triggerConversationPush(params: {
   title: string;
   body: string;
   senderName: string;
+  avatarUrl?: string;
   type?: "message" | "call";
 }): void {
   void callOrbitAi("/api/push/send", params).catch(() => {

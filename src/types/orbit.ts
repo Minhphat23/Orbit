@@ -1,9 +1,11 @@
-export type OrbitTheme = "light" | "dark";
+export type OrbitTheme = "system" | "light" | "dark";
 
 export interface Profile {
   user_id: string;
   username: string;
   avatar_url: string;
+  show_online?: boolean;
+  last_seen_at?: string | null;
   updated_at?: string;
 }
 
@@ -36,6 +38,8 @@ export interface ConversationMember {
   is_archived?: boolean;
   is_hidden?: boolean;
   manual_unread?: boolean;
+  show_online?: boolean;
+  last_seen_at?: string | null;
   username?: string;
   avatar_url?: string;
 }
@@ -71,6 +75,8 @@ export interface Message {
   reply_to_id?: string | null;
   edited_at?: string | null;
   is_unsent?: boolean;
+  view_once?: boolean;
+  viewed_by?: string[];
   optimisticStatus?: "sending" | "failed";
   created_at: string;
   reactions?: MessageReaction[];

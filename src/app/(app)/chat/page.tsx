@@ -16,6 +16,12 @@ import {
   type IncomingCallPayload,
 } from "@/components/CallModal";
 import { ChatInfoPanel } from "@/components/ChatInfoPanel";
+import { ImageEditorModal } from "@/components/ImageEditorModal";
+import {
+  ListenTogetherBar,
+  ListenTogetherModal,
+  type ListenTrack,
+} from "@/components/ListenTogetherBar";
 import { MessageBubble, type SeenUser } from "@/components/MessageBubble";
 import { OrbitAiModal } from "@/components/OrbitAiModal";
 import { OrbitNotesBar } from "@/components/OrbitNotesBar";
@@ -49,6 +55,7 @@ import {
   listReminders,
   listScheduledMessages,
   markConversationRead,
+  markViewOnceOpened,
   normalizeMessageRow,
   pinMessage,
   sendMessage,
@@ -58,8 +65,23 @@ import {
   toggleReaction,
   unsendMessage,
 } from "@/lib/chat";
+import {
+  createChatFolder,
+  deleteChatFolder,
+  readChatFolders,
+  type ChatFolder,
+} from "@/lib/chatFolders";
+import {
+  isConversationLocked,
+  isConversationUnlockedThisSession,
+  markConversationUnlockedThisSession,
+} from "@/lib/chatLock";
 import { triggerConversationPush } from "@/lib/fcm";
-import { discoverUsers, listMyFriendships } from "@/lib/friends";
+import {
+  discoverUsers,
+  listMyFriendships,
+  startDirectChatById,
+} from "@/lib/friends";
 import {
   uploadChatFile,
   uploadMultipleChatImages,
@@ -67,7 +89,8 @@ import {
   uploadVoiceNote,
 } from "@/lib/media";
 import { showOrbitIncomingNotification } from "@/lib/notifications";
-import { getDisplayName } from "@/lib/profile";
+import { hasPinEnabled, verifyAppPin } from "@/lib/pinLock";
+import { getDisplayName, isUserCurrentlyOnline } from "@/lib/profile";
 import { playClickSound, playReceiveSound, playSendSound } from "@/lib/sounds";
 import { supabase } from "@/lib/supabase";
 import type {
@@ -104,6 +127,10 @@ function formatRecTime(seconds: number): string {
 
 function previewTextForMessage(msg: Message): string {
   if (msg.is_unsent) return "Tin nhắn đã được thu hồi";
+  if (msg.view_once && msg.image_url) return "🔒 Ảnh xem 1 lần";
+  if (msg.content === "[nudge]") return "👋 Đã huých bạn";
+  const contactMatch = msg.content?.match(/^\[contact:([a-zA-Z0-9-]+):(.+)\]$/);
+  if (contactMatch) return `🪪 Danh thiếp: ${contactMatch[2]}`;
   if (msg.audio_url) return "🎤 Tin nhắn thoại";
   if (msg.file_url) return `📎 ${msg.file_name || "Tệp đính kèm"}`;
   if (msg.location) return "📍 Đã chia sẻ vị trí";
@@ -130,7 +157,22 @@ function ChatWorkspace() {
   const [listFilter, setListFilter] = useState<
     "all" | "unread" | "groups" | "archived"
   >("all");
+  const [folders, setFolders] = useState<ChatFolder[]>([]);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
   const [openingCloud, setOpeningCloud] = useState(false);
+
+  // Orbit v4.0 states: Quick Image Editor, Nudge Shake, Contact Card, Per-Chat PIN, Listen Together
+  const [pendingEditFile, setPendingEditFile] = useState<File | null>(null);
+  const [shaking, setShaking] = useState(false);
+  const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [pinPromptConvId, setPinPromptConvId] = useState<string | null>(null);
+  const [pinPromptInput, setPinPromptInput] = useState("");
+  const [pinPromptError, setPinPromptError] = useState<string | null>(null);
+  const [lockVersion, setLockVersion] = useState(0);
+  const [listenTrack, setListenTrack] = useState<ListenTrack | null>(null);
+  const [listenModalOpen, setListenModalOpen] = useState(false);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [polls, setPolls] = useState<ChatPoll[]>([]);
@@ -289,6 +331,7 @@ function ChatWorkspace() {
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {
+      setFolders(readChatFolders());
       void loadConversations();
     });
     const refreshIfVisible = () => {
@@ -477,6 +520,24 @@ function ChatWorkspace() {
       .on("broadcast", { event: "poll_changed" }, () => {
         void loadPollsSafe();
       })
+      .on("broadcast", { event: "nudge" }, (payload) => {
+        const sender = payload.payload as { senderName?: string } | undefined;
+        setShaking(true);
+        setTimeout(() => setShaking(false), 620);
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+          try {
+            navigator.vibrate([80, 60, 120]);
+          } catch {
+            // ignore
+          }
+        }
+        if (!isConvMuted) playReceiveSound();
+        showToast(`👋 ${sender?.senderName || "Ai đó"} vừa huých bạn!`);
+      })
+      .on("broadcast", { event: "music_sync" }, (payload) => {
+        const data = payload.payload as { track?: ListenTrack | null } | undefined;
+        setListenTrack(data?.track ?? null);
+      })
       .on(
         "postgres_changes",
         {
@@ -558,11 +619,12 @@ function ChatWorkspace() {
       document.removeEventListener("visibilitychange", handleResume);
       setTypingUsers([]);
       setSmartReplies([]);
+      setListenTrack(null);
       void supabase.removeChannel(ch);
       void supabase.removeChannel(callListenCh);
       channelRef.current = null;
     };
-  }, [activeId, userId, isConvMuted, ingestIncomingMessage]);
+  }, [activeId, userId, isConvMuted, ingestIncomingMessage, showToast]);
 
   const stopRecordingCleanup = useCallback(() => {
     if (recTimerRef.current) {
@@ -626,6 +688,7 @@ function ChatWorkspace() {
         : myDisplayName,
       body: previewTextForMessage(sent),
       senderName: myDisplayName,
+      avatarUrl: profile?.avatar_url || "",
       type: "message",
     });
     setMessages((prev) =>
@@ -753,6 +816,7 @@ function ChatWorkspace() {
           : myDisplayName,
         body: previewTextForMessage(sent),
         senderName: myDisplayName,
+        avatarUrl: profile?.avatar_url || "",
         type: "message",
       });
       setMessages((prev) => {
@@ -816,46 +880,253 @@ function ChatWorkspace() {
     await sendTextDirect(draft);
   };
 
-  // Multi-photo album (1 to 6 images)
+  // Multi-photo album (1 to 6 images); 1 image opens Orbit Quick Image Editor (#8)
   const handleImagesPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = Array.from(e.target.files ?? []);
     e.target.value = "";
     if (fileList.length === 0 || !activeId || !userId) return;
-    setUploadingMedia(true);
     setPlusOpen(false);
     setErrorBanner(null);
+
+    if (fileList.length === 1) {
+      setPendingEditFile(fileList[0]);
+      return;
+    }
+
+    setUploadingMedia(true);
     try {
-      if (fileList.length === 1) {
-        const imageUrl = await uploadOrbitImage(userId, "chat", fileList[0]);
-        const sent = await sendMessage({
-          conversationId: activeId,
-          senderId: userId,
-          senderName: myDisplayName,
-          imageUrl,
-          replyToId: replyTo?.id ?? null,
-        });
-        setReplyTo(null);
-        playSendSound();
-        broadcastAndAppend(sent);
-      } else {
-        const urls = await uploadMultipleChatImages(userId, fileList);
-        const sent = await sendMessage({
-          conversationId: activeId,
-          senderId: userId,
-          senderName: myDisplayName,
-          attachments: urls,
-          imageUrl: urls[0],
-          replyToId: replyTo?.id ?? null,
-        });
-        setReplyTo(null);
-        playSendSound();
-        broadcastAndAppend(sent);
-      }
+      const urls = await uploadMultipleChatImages(userId, fileList);
+      const sent = await sendMessage({
+        conversationId: activeId,
+        senderId: userId,
+        senderName: myDisplayName,
+        attachments: urls,
+        imageUrl: urls[0],
+        replyToId: replyTo?.id ?? null,
+      });
+      setReplyTo(null);
+      playSendSound();
+      broadcastAndAppend(sent);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Tải ảnh thất bại.");
     } finally {
       setUploadingMedia(false);
     }
+  };
+
+  const handleSendEditedImage = async (editedFile: File) => {
+    setPendingEditFile(null);
+    if (!activeId || !userId) return;
+    setUploadingMedia(true);
+    setErrorBanner(null);
+    try {
+      const imageUrl = await uploadOrbitImage(userId, "chat", editedFile);
+      const sent = await sendMessage({
+        conversationId: activeId,
+        senderId: userId,
+        senderName: myDisplayName,
+        imageUrl,
+        replyToId: replyTo?.id ?? null,
+      });
+      setReplyTo(null);
+      playSendSound();
+      broadcastAndAppend(sent);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Tải ảnh thất bại.");
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  // View-Once Photo (#6)
+  const handleViewOncePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !activeId || !userId) return;
+    setUploadingMedia(true);
+    setPlusOpen(false);
+    setErrorBanner(null);
+    try {
+      const imageUrl = await uploadOrbitImage(userId, "chat", file);
+      const sent = await sendMessage({
+        conversationId: activeId,
+        senderId: userId,
+        senderName: myDisplayName,
+        imageUrl,
+        viewOnce: true,
+        replyToId: replyTo?.id ?? null,
+      });
+      setReplyTo(null);
+      playSendSound();
+      broadcastAndAppend(sent);
+      showToast("🔒 Đã gửi ảnh xem 1 lần");
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Gửi ảnh xem 1 lần thất bại."
+      );
+    } finally {
+      setUploadingMedia(false);
+    }
+  };
+
+  const handleOpenViewOnce = useCallback(
+    async (msg: Message) => {
+      if (!msg.image_url) return;
+      setLightboxUrl(msg.image_url);
+      if (
+        userId &&
+        msg.sender_id !== userId &&
+        !(msg.viewed_by ?? []).includes(userId)
+      ) {
+        const nextViewed = [...(msg.viewed_by ?? []), userId];
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msg.id ? { ...m, viewed_by: nextViewed } : m
+          )
+        );
+        try {
+          await markViewOnceOpened(msg.id);
+        } catch {
+          // ignore if RPC not installed yet
+        }
+      }
+    },
+    [userId]
+  );
+
+  // Nudge / Huých (#4)
+  const handleSendNudge = async () => {
+    if (!activeId || !userId) return;
+    setPlusOpen(false);
+    try {
+      const sent = await sendMessage({
+        conversationId: activeId,
+        senderId: userId,
+        senderName: myDisplayName,
+        content: "[nudge]",
+      });
+      playSendSound();
+      broadcastAndAppend(sent);
+      if (channelRef.current) {
+        void channelRef.current.send({
+          type: "broadcast",
+          event: "nudge",
+          payload: { senderName: myDisplayName },
+        });
+      }
+      setShaking(true);
+      setTimeout(() => setShaking(false), 620);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Không thể gửi huých.");
+    }
+  };
+
+  // Contact Card Picker (#9)
+  const handleOpenContactPicker = async () => {
+    setPlusOpen(false);
+    setContactModalOpen(true);
+    if (!userId) return;
+    try {
+      const [friendships, users] = await Promise.all([
+        listMyFriendships(userId),
+        discoverUsers(""),
+      ]);
+      const acceptedIds = new Set<string>();
+      for (const f of friendships) {
+        if (f.status === "accepted") {
+          acceptedIds.add(
+            f.requester_id === userId ? f.addressee_id : f.requester_id
+          );
+        }
+      }
+      setFriendsForGroup(users.filter((u) => acceptedIds.has(u.user_id)));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleOpenContact = useCallback(
+    async (targetUserId: string, contactName: string) => {
+      try {
+        const convId = await startDirectChatById(targetUserId);
+        await loadConversations();
+        setActiveId(convId);
+        showToast(`Đã mở đoạn chat với ${contactName}`);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : "Không thể mở đoạn chat."
+        );
+      }
+    },
+    [loadConversations, showToast]
+  );
+
+  // Listen Together (#14)
+  const handleStartListen = (picked: { videoId: string; title: string }) => {
+    const track: ListenTrack = {
+      videoId: picked.videoId,
+      title: picked.title,
+      startedBy: myDisplayName,
+    };
+    setListenTrack(track);
+    if (channelRef.current) {
+      void channelRef.current.send({
+        type: "broadcast",
+        event: "music_sync",
+        payload: { track },
+      });
+    }
+    showToast(`🎵 Đang phát: ${picked.title}`);
+  };
+
+  const handleStopListen = () => {
+    setListenTrack(null);
+    if (channelRef.current) {
+      void channelRef.current.send({
+        type: "broadcast",
+        event: "music_sync",
+        payload: { track: null },
+      });
+    }
+  };
+
+  // Guarded Conversation Open for Per-Chat PIN Lock (#12)
+  const openConversationGuarded = (convId: string) => {
+    if (
+      hasPinEnabled() &&
+      isConversationLocked(convId) &&
+      !isConversationUnlockedThisSession(convId)
+    ) {
+      setPinPromptConvId(convId);
+      setPinPromptInput("");
+      setPinPromptError(null);
+      return;
+    }
+    setLocalReadNow(convId);
+    setActiveId(convId);
+    setShowInfo(false);
+    setReplyTo(null);
+    setEditingMsg(null);
+    setPlusOpen(false);
+  };
+
+  const handleVerifyChatPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinPromptConvId) return;
+    const ok = await verifyAppPin(pinPromptInput.trim());
+    if (!ok) {
+      setPinPromptError("Mã PIN không đúng. Vui lòng thử lại.");
+      return;
+    }
+    markConversationUnlockedThisSession(pinPromptConvId);
+    const target = pinPromptConvId;
+    setPinPromptConvId(null);
+    setPinPromptInput("");
+    setPinPromptError(null);
+    setLockVersion((v) => v + 1);
+    setLocalReadNow(target);
+    setActiveId(target);
+    setShowInfo(false);
   };
 
   // File attachment (PDF, Word, ZIP <= 10MB)
@@ -1237,14 +1508,20 @@ function ChatWorkspace() {
 
   const filteredConversations = useMemo(() => {
     void pinVersion;
+    void lockVersion;
     if (!userId) return [];
     const q = search.trim().toLowerCase();
+    const activeFolder = activeFolderId
+      ? folders.find((f) => f.id === activeFolderId) ?? null
+      : null;
 
     const list = conversations.filter((c) => {
       const archivedOrHidden =
         isConversationArchived(c, userId) || isConversationHidden(c, userId);
 
-      if (listFilter === "archived") {
+      if (activeFolder) {
+        if (!activeFolder.conversationIds.includes(c.id)) return false;
+      } else if (listFilter === "archived") {
         if (!archivedOrHidden) return false;
       } else {
         if (archivedOrHidden) return false;
@@ -1270,7 +1547,16 @@ function ChatWorkspace() {
         a.last_message_at || a.created_at
       );
     });
-  }, [conversations, search, userId, pinVersion, listFilter]);
+  }, [
+    conversations,
+    search,
+    userId,
+    pinVersion,
+    lockVersion,
+    listFilter,
+    activeFolderId,
+    folders,
+  ]);
 
   // @mention suggestions for group chats
   const mentionSuggestions = useMemo(() => {
@@ -1345,7 +1631,7 @@ function ChatWorkspace() {
           />
         </div>
 
-        {/* Zalo / Messenger Filter Tabs */}
+        {/* Zalo / Messenger Filter Tabs + Custom Folders (#11) */}
         <div className="flex items-center gap-1.5 overflow-x-auto px-4 pb-2">
           {(
             [
@@ -1358,9 +1644,12 @@ function ChatWorkspace() {
             <button
               key={f.id}
               type="button"
-              onClick={() => setListFilter(f.id)}
+              onClick={() => {
+                setActiveFolderId(null);
+                setListFilter(f.id);
+              }}
               className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                listFilter === f.id
+                !activeFolderId && listFilter === f.id
                   ? "bg-cobalt text-white"
                   : "border border-line bg-page text-muted hover:text-ink"
               }`}
@@ -1368,6 +1657,28 @@ function ChatWorkspace() {
               {f.label}
             </button>
           ))}
+          {folders.map((folder) => (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={() => setActiveFolderId(folder.id)}
+              className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                activeFolderId === folder.id
+                  ? "bg-cobalt text-white"
+                  : "border border-line bg-page text-muted hover:text-ink"
+              }`}
+            >
+              📁 {folder.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setFolderModalOpen(true)}
+            className="shrink-0 rounded-full border border-dashed border-line bg-page px-2.5 py-1 text-[11px] font-semibold text-cobalt transition hover:border-cobalt"
+            title="Quản lý thư mục chat"
+          >
+            + Thư mục
+          </button>
         </div>
 
         {/* Feature #5: 24h Orbit Notes Bar */}
@@ -1403,31 +1714,37 @@ function ChatWorkspace() {
                 const title = getConversationTitle(conv, userId);
                 const avatar = getConversationAvatar(conv, userId);
                 const selected = conv.id === activeId;
-                const preview =
-                  conv.last_message_text?.trim() || "Bắt đầu cuộc trò chuyện";
+                const lockedMasked =
+                  hasPinEnabled() &&
+                  isConversationLocked(conv.id) &&
+                  !isConversationUnlockedThisSession(conv.id);
+                const preview = lockedMasked
+                  ? "🔒 Tin nhắn đã khóa"
+                  : conv.last_message_text?.trim() || "Bắt đầu cuộc trò chuyện";
                 const muted = Boolean(
                   conv.members.find((m) => m.user_id === userId)?.is_muted
                 );
                 const pinned = isConversationPinned(conv, userId);
                 const unread = !selected && isConversationUnread(conv, userId);
+                const otherMember = !conv.is_group
+                  ? conv.members.find((m) => m.user_id !== userId)
+                  : null;
+                const otherOnline = isMyCloudConversation(conv, userId)
+                  ? true
+                  : isUserCurrentlyOnline(
+                      otherMember?.show_online,
+                      otherMember?.last_seen_at
+                    );
 
                 return (
                   <div
                     key={conv.id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => {
-                      setLocalReadNow(conv.id);
-                      setActiveId(conv.id);
-                      setShowInfo(false);
-                      setReplyTo(null);
-                      setEditingMsg(null);
-                      setPlusOpen(false);
-                    }}
+                    onClick={() => openConversationGuarded(conv.id)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
-                        setLocalReadNow(conv.id);
-                        setActiveId(conv.id);
+                        openConversationGuarded(conv.id);
                       }
                     }}
                     className={`group flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
@@ -1438,7 +1755,7 @@ function ChatWorkspace() {
                       src={avatar}
                       name={title}
                       size="lg"
-                      online={!conv.is_group}
+                      online={!conv.is_group && otherOnline}
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
@@ -1451,11 +1768,13 @@ function ChatWorkspace() {
                                 : "font-semibold text-ink"
                           }`}
                         >
-                          {isMyCloudConversation(conv, userId)
-                            ? "☁️ "
-                            : pinned
-                              ? "📌 "
-                              : ""}
+                          {lockedMasked
+                            ? "🔒 "
+                            : isMyCloudConversation(conv, userId)
+                              ? "☁️ "
+                              : pinned
+                                ? "📌 "
+                                : ""}
                           {title}
                         </span>
                         <span
@@ -1536,7 +1855,9 @@ function ChatWorkspace() {
         ) : (
           <div className="flex h-full min-w-0 flex-1 overflow-hidden">
             <div
-              className="relative flex min-w-0 flex-1 flex-col bg-surface"
+              className={`relative flex min-w-0 flex-1 flex-col bg-surface ${
+                shaking ? "animate-orbit-nudge" : ""
+              }`}
               style={getChatBackgroundStyle(activeConv.wallpaper)}
             >
               {/* Frosted Porcelain Header */}
@@ -1553,32 +1874,52 @@ function ChatWorkspace() {
                     </svg>
                   </button>
 
-                  <Avatar
-                    src={getConversationAvatar(activeConv, userId)}
-                    name={getConversationTitle(activeConv, userId)}
-                    size="md"
-                    online={!activeConv.is_group}
-                  />
+                  {(() => {
+                    const otherM = !activeConv.is_group
+                      ? activeConv.members.find((m) => m.user_id !== userId)
+                      : null;
+                    const isCloud = isMyCloudConversation(activeConv, userId);
+                    const isOnline = isCloud
+                      ? true
+                      : isUserCurrentlyOnline(
+                          otherM?.show_online,
+                          otherM?.last_seen_at
+                        );
+                    return (
+                      <>
+                        <Avatar
+                          src={getConversationAvatar(activeConv, userId)}
+                          name={getConversationTitle(activeConv, userId)}
+                          size="md"
+                          online={!activeConv.is_group && isOnline}
+                        />
 
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <h2 className="truncate text-sm font-bold text-ink">
-                        {getConversationTitle(activeConv, userId)}
-                      </h2>
-                      {(activeConv.streak_days ?? 0) > 0 && (
-                        <span className="shrink-0 rounded-full bg-cobalt-tint px-1.5 py-0.5 text-[10px] font-semibold text-cobalt">
-                          🔥 {activeConv.streak_days}d
-                        </span>
-                      )}
-                    </div>
-                    <p className="truncate text-[11px] text-muted">
-                      {typingUsers.length > 0
-                        ? `${typingUsers.join(", ")} đang nhập...`
-                        : activeConv.is_group
-                          ? `${activeConv.members.length} thành viên`
-                          : "Đang hoạt động"}
-                    </p>
-                  </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h2 className="truncate text-sm font-bold text-ink">
+                              {getConversationTitle(activeConv, userId)}
+                            </h2>
+                            {(activeConv.streak_days ?? 0) > 0 && (
+                              <span className="shrink-0 rounded-full bg-cobalt-tint px-1.5 py-0.5 text-[10px] font-semibold text-cobalt">
+                                🔥 {activeConv.streak_days}d
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-[11px] text-muted">
+                            {typingUsers.length > 0
+                              ? `${typingUsers.join(", ")} đang nhập...`
+                              : activeConv.is_group
+                                ? `${activeConv.members.length} thành viên`
+                                : isCloud
+                                  ? "Cloud riêng tư của bạn"
+                                  : isOnline
+                                    ? "Đang hoạt động"
+                                    : "Không hoạt động"}
+                          </p>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Header Action Buttons (Voice Call, Video Call, AI, Info) */}
@@ -1650,6 +1991,12 @@ function ChatWorkspace() {
                   </button>
                 </div>
               </header>
+
+              {/* Feature #14 (v4): Listen Together Bar */}
+              <ListenTogetherBar
+                track={listenTrack}
+                onStop={handleStopListen}
+              />
 
               {/* Feature #4: Pinned Message Bar */}
               {pinnedMessage && !pinnedMessage.is_unsent && (
@@ -1787,6 +2134,7 @@ function ChatWorkspace() {
                       <MessageBubble
                         key={msg.id}
                         msg={msg}
+                        currentUserId={userId}
                         isMine={isMine}
                         isGroup={activeConv.is_group}
                         showSenderMeta={showSenderMeta}
@@ -1798,6 +2146,10 @@ function ChatWorkspace() {
                         onReply={handleReply}
                         onReact={handleReact}
                         onImageClick={setLightboxUrl}
+                        onOpenViewOnce={(m) => void handleOpenViewOnce(m)}
+                        onOpenContact={(uid, name) =>
+                          void handleOpenContact(uid, name)
+                        }
                         onCopy={handleCopy}
                         onForward={setForwardMsg}
                         onPin={handlePin}
@@ -1908,12 +2260,12 @@ function ChatWorkspace() {
                 </div>
               )}
 
-              {/* Plus Attachment Sheet (Files, Location, Poll, Reminder, Schedule, AI Replies) */}
+              {/* Plus Attachment Sheet (Files, View-Once, Nudge, Contact, Music, Location, Poll, Reminder, Schedule, AI Replies) */}
               {plusOpen && (
-                <div className="grid grid-cols-3 gap-2 border-t border-line bg-page px-3 py-3 text-center text-[11px] font-medium text-ink sm:grid-cols-6">
-                  <label className="flex cursor-pointer flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50">
-                    <span className="text-lg">📎</span>
-                    <span>Tệp</span>
+                <div className="grid grid-cols-5 gap-2 border-t border-line bg-page px-3 py-3 text-center text-[11px] font-medium text-ink">
+                  <label className="flex cursor-pointer flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50">
+                    <span className="text-base">📎</span>
+                    <span className="truncate">Tệp</span>
                     <input
                       type="file"
                       accept=".pdf,.doc,.docx,.xls,.xlsx,.zip,.txt"
@@ -1922,14 +2274,52 @@ function ChatWorkspace() {
                       className="hidden"
                     />
                   </label>
+                  <label className="flex cursor-pointer flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50">
+                    <span className="text-base">🔒</span>
+                    <span className="truncate">Ảnh 1 lần</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleViewOncePick}
+                      disabled={uploadingMedia}
+                      className="hidden"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleSendNudge()}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-base">👋</span>
+                    <span className="truncate">Huých</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenContactPicker()}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-base">🪪</span>
+                    <span className="truncate">Danh thiếp</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setListenModalOpen(true);
+                    }}
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
+                  >
+                    <span className="text-base">🎵</span>
+                    <span className="truncate">Nghe chung</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleShareLocation}
                     disabled={uploadingMedia}
-                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
                   >
-                    <span className="text-lg">📍</span>
-                    <span>Vị trí</span>
+                    <span className="text-base">📍</span>
+                    <span className="truncate">Vị trí</span>
                   </button>
                   <button
                     type="button"
@@ -1937,10 +2327,10 @@ function ChatWorkspace() {
                       setPlusOpen(false);
                       setPollModalOpen(true);
                     }}
-                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
                   >
-                    <span className="text-lg">📊</span>
-                    <span>Bình chọn</span>
+                    <span className="text-base">📊</span>
+                    <span className="truncate">Bình chọn</span>
                   </button>
                   <button
                     type="button"
@@ -1948,10 +2338,10 @@ function ChatWorkspace() {
                       setPlusOpen(false);
                       setReminderModalOpen(true);
                     }}
-                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
                   >
-                    <span className="text-lg">⏰</span>
-                    <span>Nhắc hẹn</span>
+                    <span className="text-base">⏰</span>
+                    <span className="truncate">Nhắc hẹn</span>
                   </button>
                   <button
                     type="button"
@@ -1959,10 +2349,10 @@ function ChatWorkspace() {
                       setPlusOpen(false);
                       setScheduleModalOpen(true);
                     }}
-                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
                   >
-                    <span className="text-lg">🗓️</span>
-                    <span>
+                    <span className="text-base">🗓️</span>
+                    <span className="truncate">
                       Hẹn gửi{scheduledList.length > 0 ? ` (${scheduledList.length})` : ""}
                     </span>
                   </button>
@@ -1970,10 +2360,12 @@ function ChatWorkspace() {
                     type="button"
                     onClick={() => void handleFetchSmartReplies()}
                     disabled={loadingReplies}
-                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2.5 transition hover:border-cobalt/50"
+                    className="flex flex-col items-center gap-1 rounded-2xl border border-line bg-surface p-2 transition hover:border-cobalt/50"
                   >
-                    <span className="text-lg">✨</span>
-                    <span>{loadingReplies ? "..." : "Gợi ý AI"}</span>
+                    <span className="text-base">✨</span>
+                    <span className="truncate">
+                      {loadingReplies ? "..." : "Gợi ý AI"}
+                    </span>
                   </button>
                 </div>
               )}
@@ -2112,7 +2504,11 @@ function ChatWorkspace() {
                   conversation={activeConv}
                   userId={userId}
                   onClose={() => setShowInfo(false)}
-                  onUpdated={() => void loadConversations()}
+                  onUpdated={() => {
+                    setFolders(readChatFolders());
+                    setLockVersion((v) => v + 1);
+                    void loadConversations();
+                  }}
                   onImageClick={setLightboxUrl}
                   onJumpToMessage={jumpToMessage}
                   onLeft={() => {
@@ -2126,6 +2522,196 @@ function ChatWorkspace() {
           </div>
         )}
       </section>
+
+      {/* Quick Image Editor Modal (#8) */}
+      <ImageEditorModal
+        file={pendingEditFile}
+        onCancel={() => setPendingEditFile(null)}
+        onSend={(edited) => void handleSendEditedImage(edited)}
+      />
+
+      {/* Listen Together Modal (#14) */}
+      <ListenTogetherModal
+        open={listenModalOpen}
+        onClose={() => setListenModalOpen(false)}
+        onStart={handleStartListen}
+      />
+
+      {/* Contact Card Picker Modal (#9) */}
+      {contactModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+          <div className="max-h-[75vh] w-full max-w-sm overflow-y-auto rounded-3xl border border-line bg-surface p-5 text-ink">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold">Gửi danh thiếp bạn bè</h2>
+              <button
+                type="button"
+                onClick={() => setContactModalOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-bubble-in"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="mt-3 space-y-1.5">
+              {friendsForGroup.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted">
+                  Chưa có bạn bè nào để gửi danh thiếp.
+                </p>
+              ) : (
+                friendsForGroup.map((f) => (
+                  <div
+                    key={f.user_id}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-line bg-page px-3 py-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Avatar src={f.avatar_url} name={f.username} size="sm" />
+                      <span className="truncate text-xs font-semibold text-ink">
+                        {f.username}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setContactModalOpen(false);
+                        void sendTextDirect(`[contact:${f.user_id}:${f.username}]`);
+                      }}
+                      className="shrink-0 rounded-full bg-cobalt px-3 py-1 text-[11px] font-semibold text-white hover:bg-cobalt-hover"
+                    >
+                      Gửi
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Chat Folders Modal (#11) */}
+      {folderModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-sm rounded-3xl border border-line bg-surface p-5 text-ink">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold">Thư mục trò chuyện</h2>
+              <button
+                type="button"
+                onClick={() => setFolderModalOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-full text-muted hover:bg-bubble-in"
+              >
+                ✕
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newFolderName.trim()) return;
+                const next = createChatFolder(newFolderName);
+                setFolders(next);
+                setNewFolderName("");
+              }}
+              className="mt-3 flex gap-2"
+            >
+              <input
+                type="text"
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                placeholder="VD: Gia đình, Lớp học, Game..."
+                maxLength={24}
+                className="min-w-0 flex-1 rounded-xl border border-line bg-page px-3 py-2 text-xs text-ink outline-none focus:border-cobalt"
+              />
+              <button
+                type="submit"
+                className="shrink-0 rounded-xl bg-cobalt px-3.5 py-2 text-xs font-semibold text-white hover:bg-cobalt-hover"
+              >
+                Tạo
+              </button>
+            </form>
+            <p className="mt-2 text-[11px] text-muted">
+              Để thêm một đoạn chat vào thư mục, mở mục Thông tin (ⓘ) trong đoạn chat đó.
+            </p>
+            <div className="mt-3 space-y-1.5">
+              {folders.length === 0 ? (
+                <p className="py-3 text-center text-xs text-muted">
+                  Chưa có thư mục nào.
+                </p>
+              ) : (
+                folders.map((fld) => (
+                  <div
+                    key={fld.id}
+                    className="flex items-center justify-between rounded-2xl border border-line bg-page px-3 py-2 text-xs"
+                  >
+                    <span className="font-semibold text-ink">
+                      📁 {fld.name}{" "}
+                      <span className="font-normal text-muted">
+                        ({fld.conversationIds.length})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = deleteChatFolder(fld.id);
+                        setFolders(next);
+                        if (activeFolderId === fld.id) setActiveFolderId(null);
+                      }}
+                      className="text-[11px] font-semibold"
+                      style={{ color: "var(--danger)" }}
+                    >
+                      Xóa
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Per-Chat PIN Unlock Modal (#12) */}
+      {pinPromptConvId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-xs rounded-3xl border border-line bg-surface p-5 text-ink">
+            <h2 className="text-sm font-bold text-ink">🔒 Đoạn chat riêng tư</h2>
+            <p className="mt-1 text-xs text-muted">
+              Nhập mã PIN 4 số của bạn để mở đoạn chat này.
+            </p>
+            <form onSubmit={(e) => void handleVerifyChatPin(e)} className="mt-3 space-y-3">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                autoFocus
+                value={pinPromptInput}
+                onChange={(e) => {
+                  setPinPromptInput(e.target.value.replace(/\D/g, "").slice(0, 4));
+                  setPinPromptError(null);
+                }}
+                placeholder="••••"
+                className="w-full rounded-xl border border-line bg-page px-4 py-2.5 text-center text-lg font-bold tracking-[0.4em] text-ink outline-none focus:border-cobalt"
+              />
+              {pinPromptError && (
+                <p className="text-center text-xs" style={{ color: "var(--danger)" }}>
+                  {pinPromptError}
+                </p>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPinPromptConvId(null)}
+                  className="flex-1 rounded-full border border-line bg-page py-2 text-xs font-semibold text-muted"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinPromptInput.length !== 4}
+                  className="flex-1 rounded-full bg-cobalt py-2 text-xs font-semibold text-white hover:bg-cobalt-hover disabled:opacity-50"
+                >
+                  Mở khóa
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Lightbox */}
       {lightboxUrl && (

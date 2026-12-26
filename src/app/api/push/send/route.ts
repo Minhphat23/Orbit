@@ -114,6 +114,7 @@ export async function POST(request: Request) {
       title?: string;
       body?: string;
       senderName?: string;
+      avatarUrl?: string;
       type?: "message" | "call";
     };
 
@@ -143,12 +144,11 @@ export async function POST(request: Request) {
     const title = (body.title || body.senderName || "Orbit").slice(0, 80);
     const msgBody = (body.body || "Bạn có tin nhắn mới").slice(0, 180);
     const senderName = (body.senderName || title).slice(0, 60);
+    const avatarUrl = (body.avatarUrl || "").slice(0, 400);
     const pushType = body.type === "call" ? "call" : "message";
 
     const results = await Promise.allSettled(
       (targets as { token: string }[]).map(async (row) => {
-        // High-priority DATA-ONLY payload ensures Android wakes OrbitFirebaseMessagingService
-        // even when Orbit is completely closed — enabling OS Notification + Android 11+ Bubble!
         const res = await fetch(endpoint, {
           method: "POST",
           headers: {
@@ -166,6 +166,7 @@ export async function POST(request: Request) {
                 title,
                 body: msgBody,
                 senderName,
+                avatarUrl,
                 type: pushType,
               },
             },

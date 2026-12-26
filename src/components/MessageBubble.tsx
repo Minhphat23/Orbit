@@ -110,6 +110,7 @@ function LinkPreviewCard({ url, isMine }: { url: string; isMine: boolean }) {
 
 interface MessageBubbleProps {
   msg: Message;
+  currentUserId?: string;
   isMine: boolean;
   isGroup: boolean;
   showSenderMeta: boolean;
@@ -121,6 +122,8 @@ interface MessageBubbleProps {
   onReply: (msg: Message) => void;
   onReact: (msg: Message, emoji: string) => void;
   onImageClick: (url: string) => void;
+  onOpenViewOnce?: (msg: Message) => void;
+  onOpenContact?: (targetUserId: string, contactName: string) => void;
   onCopy: (msg: Message) => void;
   onForward: (msg: Message) => void;
   onPin: (msg: Message) => void;
@@ -129,6 +132,13 @@ interface MessageBubbleProps {
   onRetry?: (msg: Message) => void;
   onCallBack?: (mode: "audio" | "video") => void;
 }
+
+const EXTRA_REACTIONS = [
+  "🔥", "👏", "🎉", "🥳", "🥰", "😘", "😎", "🤩",
+  "🤔", "😅", "🤣", "😭", "😱", "🤯", "🥺", "🙏",
+  "💯", "✨", "⚡", "🌟", "💪", "🤝", "👌", "✌️",
+  "🫶", "👀", "💀", "🤡", "🫡", "😴", "☕", "🎵",
+];
 
 const SWIPE_THRESHOLD = 46;
 const SWIPE_MAX = 72;
@@ -154,6 +164,7 @@ function vibrate(ms: number): void {
 
 export function MessageBubble({
   msg,
+  currentUserId,
   isMine,
   isGroup,
   showSenderMeta,
@@ -165,6 +176,8 @@ export function MessageBubble({
   onReply,
   onReact,
   onImageClick,
+  onOpenViewOnce,
+  onOpenContact,
   onCopy,
   onForward,
   onPin,
@@ -176,7 +189,10 @@ export function MessageBubble({
   const [swipeX, setSwipeX] = useState(0);
   const [isSwiping, setIsSwiping] = useState(false);
   const [dockOpen, setDockOpen] = useState(false);
+  const [moreEmojiOpen, setMoreEmojiOpen] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [translatedText, setTranslatedText] = useState<string | null>(null);
+  const [translating, setTranslating] = useState(false);
 
   const dockRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -211,6 +227,7 @@ export function MessageBubble({
         return;
       }
       setDockOpen(false);
+      setMoreEmojiOpen(false);
       setHoveredIdx(null);
       hoveredIdxRef.current = null;
     };
@@ -220,8 +237,28 @@ export function MessageBubble({
 
   const closeDock = () => {
     setDockOpen(false);
+    setMoreEmojiOpen(false);
     setHoveredIdx(null);
     hoveredIdxRef.current = null;
+  };
+
+  const handleTranslate = async () => {
+    if (!msg.content || translating) return;
+    setTranslating(true);
+    closeDock();
+    try {
+      const res = await callOrbitAi<{ translated?: string }>(
+        "/api/ai/translate",
+        { text: msg.content }
+      );
+      if (res?.translated) {
+        setTranslatedText(res.translated);
+      }
+    } catch {
+      setTranslatedText("Không thể dịch tin nhắn lúc này.");
+    } finally {
+      setTranslating(false);
+    }
   };
 
   const computeEmojiIndexAtX = (clientX: number): number | null => {
@@ -361,12 +398,30 @@ export function MessageBubble({
   const albumImages =
     msg.attachments && msg.attachments.length > 1 ? msg.attachments : [];
   const stickerId = !msg.is_unsent ? isStickerMessage(msg.content) : null;
+  const isNudge = !msg.is_unsent && msg.content === "[nudge]";
+  const contactMatch =
+    !msg.is_unsent && msg.content
+      ? msg.content.match(/^\[contact:([a-zA-Z0-9-]+):(.+)\]$/)
+      : null;
+  const isViewOncePhoto =
+    !msg.is_unsent && Boolean(msg.view_once && msg.image_url);
+  const hasViewedOnce = Boolean(
+    currentUserId && msg.viewed_by?.includes(currentUserId)
+  );
   const firstUrl =
-    !msg.is_unsent && !stickerId ? extractFirstUrl(msg.content) : null;
+    !msg.is_unsent && !stickerId && !isNudge && !contactMatch
+      ? extractFirstUrl(msg.content)
+      : null;
   const isCallCard =
     !msg.is_unsent &&
     (msg.content?.startsWith("📞 Cuộc gọi") ||
       msg.content?.startsWith("📹 Cuộc gọi"));
+  const canTranslate =
+    Boolean(msg.content?.trim()) &&
+    !stickerId &&
+    !isNudge &&
+    !contactMatch &&
+    !isCallCard;
 
   return (
     <div
@@ -434,34 +489,66 @@ export function MessageBubble({
             isMine ? "items-end" : "items-start"
           }`}
         >
-          {/* Facebook-style Floating Press & Slide Reaction Tray */}
+          {/* Facebook-style Floating Press & Slide Reaction Tray + Full Emoji Picker */}
           {dockOpen && !msg.is_unsent && (
             <div
               ref={dockRef}
-              className={`porcelain-glass absolute -top-13 z-30 flex items-center gap-1 rounded-full border border-line px-2 py-1.5 ${
-                isMine ? "right-0" : "left-0"
+              className={`porcelain-glass absolute -top-13 z-30 flex flex-col gap-1.5 rounded-3xl border border-line px-2 py-1.5 ${
+                isMine ? "right-0 items-end" : "left-0 items-start"
               }`}
             >
-              {QUICK_REACTIONS.map((emoji, idx) => {
-                const active = hoveredIdx === idx;
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    onClick={() => {
-                      onReact(msg, emoji);
-                      closeDock();
-                    }}
-                    className={`flex h-9 w-9 items-center justify-center rounded-full text-xl transition-transform duration-150 ${
-                      active
-                        ? "-translate-y-2.5 scale-135 bg-cobalt-tint"
-                        : "hover:-translate-y-1 hover:scale-120"
-                    }`}
-                  >
-                    {emoji}
-                  </button>
-                );
-              })}
+              <div className="flex items-center gap-1">
+                {QUICK_REACTIONS.map((emoji, idx) => {
+                  const active = hoveredIdx === idx;
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        onReact(msg, emoji);
+                        closeDock();
+                      }}
+                      className={`flex h-9 w-9 items-center justify-center rounded-full text-xl transition-transform duration-150 ${
+                        active
+                          ? "-translate-y-2.5 scale-135 bg-cobalt-tint"
+                          : "hover:-translate-y-1 hover:scale-120"
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setMoreEmojiOpen((prev) => !prev)}
+                  title="Thêm biểu tượng cảm xúc"
+                  aria-label="Mở thêm biểu tượng cảm xúc"
+                  className={`flex h-8 w-8 items-center justify-center rounded-full border text-sm font-bold transition ${
+                    moreEmojiOpen
+                      ? "border-cobalt bg-cobalt text-white"
+                      : "border-line bg-page text-cobalt hover:border-cobalt"
+                  }`}
+                >
+                  +
+                </button>
+              </div>
+              {moreEmojiOpen && (
+                <div className="grid w-60 grid-cols-8 gap-1 border-t border-line pt-1.5">
+                  {EXTRA_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        onReact(msg, emoji);
+                        closeDock();
+                      }}
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-base transition hover:scale-125 hover:bg-cobalt-tint"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -518,6 +605,47 @@ export function MessageBubble({
                   {formatShortTime(msg.created_at)}
                 </span>
               </div>
+            ) : isNudge ? (
+              <div className="flex items-center gap-2.5 rounded-2xl border border-cobalt/25 bg-cobalt-tint px-3.5 py-2.5 text-ink">
+                <span className="text-lg">👋</span>
+                <div>
+                  <p className="text-xs font-semibold text-cobalt">
+                    {isMine
+                      ? "Bạn đã gửi một cái huých!"
+                      : `${senderLabel} đã huých bạn!`}
+                  </p>
+                  <p className="text-[10px] text-muted">
+                    {formatShortTime(msg.created_at)}
+                  </p>
+                </div>
+              </div>
+            ) : contactMatch ? (
+              <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5 text-ink">
+                <Avatar name={contactMatch[2]} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-stone-blue">
+                    Danh thiếp Orbit
+                  </p>
+                  <p className="truncate text-xs font-bold text-ink">
+                    {contactMatch[2]}
+                  </p>
+                  <p className="text-[10px] text-muted">
+                    {formatShortTime(msg.created_at)}
+                  </p>
+                </div>
+                {onOpenContact && contactMatch[1] !== currentUserId && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenContact(contactMatch[1], contactMatch[2]);
+                    }}
+                    className="shrink-0 rounded-full bg-cobalt px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-cobalt-hover"
+                  >
+                    Nhắn tin
+                  </button>
+                )}
+              </div>
             ) : isCallCard ? (
               <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5 text-ink">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-cobalt-tint text-base text-cobalt">
@@ -550,8 +678,35 @@ export function MessageBubble({
                   isMine ? "bg-cobalt text-white" : "bg-bubble-in text-ink"
                 }`}
               >
-                {/* Multi-Photo Album Grid */}
-                {albumImages.length > 1 ? (
+                {/* View-Once Photo Pill (#6) or Multi-Photo Album Grid / Single Image */}
+                {isViewOncePhoto ? (
+                  !isMine && hasViewedOnce ? (
+                    <div className="mb-1 flex items-center gap-2 rounded-2xl border border-line bg-page/80 px-3 py-2 text-xs text-muted">
+                      <span>👁️</span>
+                      <span className="italic">Đã mở ảnh xem 1 lần</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenViewOnce?.(msg);
+                      }}
+                      className={`mb-1 flex items-center gap-2 rounded-2xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                        isMine
+                          ? "border-white/30 bg-white/15 text-white hover:bg-white/25"
+                          : "border-cobalt/35 bg-cobalt-tint text-cobalt hover:bg-cobalt hover:text-white"
+                      }`}
+                    >
+                      <span>🔒</span>
+                      <span>
+                        {isMine
+                          ? "Ảnh xem 1 lần (chạm xem lại)"
+                          : "Ảnh xem 1 lần — Chạm để mở"}
+                      </span>
+                    </button>
+                  )
+                ) : albumImages.length > 1 ? (
                   <div
                     className={`mb-1.5 grid gap-1.5 ${
                       albumImages.length === 2
@@ -666,6 +821,36 @@ export function MessageBubble({
                 {/* Auto Link Preview Card */}
                 {firstUrl && <LinkPreviewCard url={firstUrl} isMine={isMine} />}
 
+                {/* Inline AI Translation Box (#1) */}
+                {(translating || translatedText) && (
+                  <div
+                    className={`mt-1.5 rounded-xl border px-2.5 py-1.5 text-xs ${
+                      isMine
+                        ? "border-white/25 bg-white/10 text-white"
+                        : "border-line bg-surface text-ink"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-semibold opacity-80">
+                      <span>🌐 Bản dịch AI</span>
+                      {!translating && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setTranslatedText(null);
+                          }}
+                          className="hover:opacity-100"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-0.5 whitespace-pre-wrap break-words">
+                      {translating ? "Đang dịch..." : translatedText}
+                    </p>
+                  </div>
+                )}
+
                 <div
                   className={`mt-1 flex items-center justify-end gap-1.5 text-[10px] ${
                     isMine ? "text-white/75" : "text-muted"
@@ -725,7 +910,7 @@ export function MessageBubble({
               ref={menuRef}
               className="porcelain-glass mt-1.5 z-30 flex flex-wrap items-center gap-1 rounded-2xl border border-line p-1.5 text-[11px] font-semibold text-ink"
             >
-              {msg.content && !stickerId && (
+              {msg.content && !stickerId && !isNudge && !contactMatch && (
                 <button
                   type="button"
                   onClick={() => {
@@ -735,6 +920,15 @@ export function MessageBubble({
                   className="rounded-xl px-2.5 py-1 transition hover:bg-cobalt-tint hover:text-cobalt"
                 >
                   Sao chép
+                </button>
+              )}
+              {canTranslate && (
+                <button
+                  type="button"
+                  onClick={() => void handleTranslate()}
+                  className="rounded-xl px-2.5 py-1 transition hover:bg-cobalt-tint hover:text-cobalt"
+                >
+                  🌐 Dịch
                 </button>
               )}
               <button

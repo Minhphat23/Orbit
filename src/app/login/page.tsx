@@ -15,7 +15,7 @@ import { supabase } from "@/lib/supabase";
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { authReady, userId, theme, toggleTheme } = useOrbit();
+  const { authReady, userId, resolvedTheme, toggleTheme } = useOrbit();
 
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [loading, setLoading] = useState(false);
@@ -155,7 +155,7 @@ function LoginForm() {
             onClick={toggleTheme}
             className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-muted transition hover:text-ink"
           >
-            {theme === "dark" ? "Sáng" : "Tối"}
+            {resolvedTheme === "dark" ? "Sáng" : "Tối"}
           </button>
         </div>
 

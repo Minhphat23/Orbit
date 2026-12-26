@@ -59,7 +59,7 @@ const NAV_ITEMS = [
 
 function OrbitShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { userId, profile, userEmail, theme, toggleTheme } = useOrbit();
+  const { userId, profile, userEmail, resolvedTheme, toggleTheme } = useOrbit();
   const displayName = getDisplayName(profile, userEmail);
 
   const [unreadCount, setUnreadCount] = useState(0);
@@ -200,13 +200,13 @@ function OrbitShell({ children }: { children: React.ReactNode }) {
             type="button"
             onClick={toggleTheme}
             title={
-              theme === "dark"
+              resolvedTheme === "dark"
                 ? "Chuyển sang Chế độ Sáng"
                 : "Chuyển sang Chế độ Tối"
             }
             className="flex h-10 w-10 items-center justify-center rounded-2xl border border-line bg-page text-muted transition hover:text-ink"
           >
-            {theme === "dark" ? (
+            {resolvedTheme === "dark" ? (
               <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="4" />
                 <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />

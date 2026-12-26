@@ -41,10 +41,12 @@ export const viewport: Viewport = {
 const themeInitScript = `
 (function() {
   try {
-    var saved = localStorage.getItem("orbit_theme");
-    if (saved === "dark" || saved === "light") {
-      document.documentElement.setAttribute("data-theme", saved);
+    var saved = localStorage.getItem("orbit_theme") || "system";
+    var resolved = saved;
+    if (saved === "system") {
+      resolved = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }
+    document.documentElement.setAttribute("data-theme", resolved);
   } catch (e) {}
 })();
 `;

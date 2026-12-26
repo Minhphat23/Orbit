@@ -124,6 +124,11 @@ export async function POST(request: Request) {
     );
   }
 
+  const reqBody = (await request.json().catch(() => ({}))) as {
+    avatarUrl?: string;
+    senderName?: string;
+  };
+
   try {
     const accessToken = await getAccessToken(sa);
     const endpoint = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
@@ -143,8 +148,9 @@ export async function POST(request: Request) {
             android: { priority: "HIGH" },
             data: {
               conversationId: "test",
-              title: "Orbit Test",
-              senderName: "Orbit",
+              title: reqBody.senderName || "Orbit",
+              senderName: reqBody.senderName || "Orbit",
+              avatarUrl: reqBody.avatarUrl || "",
               body: "Bong bóng chat & Thông báo đẩy đã hoạt động 100%!",
               type: "message",
             },

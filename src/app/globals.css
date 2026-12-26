@@ -15,6 +15,7 @@
   --border: #E2E8F0;
   --danger: #DC2626;
   --danger-bg: #FEF2F2;
+  --orbit-font-scale: 1;
   color-scheme: light;
 }
 
@@ -53,6 +54,7 @@
 html,
 body {
   height: 100%;
+  font-size: calc(16px * var(--orbit-font-scale, 1));
   background-color: var(--bg-page);
   color: var(--text-primary);
   font-family: var(--font-be-vietnam), ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -87,4 +89,14 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background-color: var(--accent-soft);
+}
+
+@keyframes orbit-nudge-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15%, 45%, 75% { transform: translate3d(-6px, 0, 0); }
+  30%, 60%, 90% { transform: translate3d(6px, 0, 0); }
+}
+
+.animate-orbit-nudge {
+  animation: orbit-nudge-shake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }

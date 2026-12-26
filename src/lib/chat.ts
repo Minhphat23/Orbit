@@ -97,6 +97,8 @@ export function normalizeMessageRow(
     sender_name: raw.sender_name ?? "",
     is_unsent: Boolean(raw.is_unsent),
     edited_at: raw.edited_at ?? null,
+    view_once: Boolean(raw.view_once),
+    viewed_by: Array.isArray(raw.viewed_by) ? raw.viewed_by.map(String) : [],
     reactions: reactions ?? raw.reactions ?? [],
   };
 }
@@ -137,15 +139,25 @@ export async function listMyConversations(
   const { data: profiles } = memberIds.length
     ? await supabase
         .from("profiles")
-        .select("user_id, username, avatar_url")
+        .select("*")
         .in("user_id", memberIds)
     : { data: [] };
 
-  const profileMap = new Map<string, { username: string; avatar_url: string }>();
+  const profileMap = new Map<
+    string,
+    {
+      username: string;
+      avatar_url: string;
+      show_online: boolean;
+      last_seen_at: string | null;
+    }
+  >();
   for (const p of profiles ?? []) {
     profileMap.set(p.user_id as string, {
       username: (p.username as string) || "",
       avatar_url: (p.avatar_url as string) || "",
+      show_online: p.show_online === false ? false : true,
+      last_seen_at: (p.last_seen_at as string | null) ?? null,
     });
   }
 
@@ -168,6 +180,8 @@ export async function listMyConversations(
       is_archived: Boolean(raw.is_archived),
       is_hidden: Boolean(raw.is_hidden),
       manual_unread: Boolean(raw.manual_unread),
+      show_online: prof?.show_online ?? true,
+      last_seen_at: prof?.last_seen_at ?? null,
       username: prof?.username || "",
       avatar_url: prof?.avatar_url || "",
     });
@@ -237,6 +251,7 @@ export async function sendMessage(params: {
   attachments?: string[];
   location?: MessageLocation | null;
   replyToId?: string | null;
+  viewOnce?: boolean;
 }): Promise<Message> {
   const corePayload: Record<string, unknown> = {
     conversation_id: params.conversationId,
@@ -263,6 +278,10 @@ export async function sendMessage(params: {
   }
   if (params.location) {
     extendedPayload.location = params.location;
+  }
+  if (params.viewOnce) {
+    extendedPayload.view_once = true;
+    extendedPayload.viewed_by = [];
   }
 
   let res = await supabase
@@ -355,6 +374,18 @@ export async function pinMessage(
   if (error) {
     throw new Error("Hãy chạy orbit_v2.sql trên Supabase để ghim tin nhắn.");
   }
+}
+
+export async function markViewOnceOpened(
+  messageId: string
+): Promise<string[]> {
+  const { data, error } = await supabase.rpc("mark_view_once_opened", {
+    p_message_id: messageId,
+  });
+  if (error) {
+    throw new Error("Hãy chạy orbit_v6.sql trên Supabase để mở ảnh xem 1 lần.");
+  }
+  return Array.isArray(data) ? data.map(String) : [];
 }
 
 const PINNED_STORAGE_KEY = "orbit_pinned_convs";
